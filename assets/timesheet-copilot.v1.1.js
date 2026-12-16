@@ -1,6 +1,6 @@
 void((() => {
     if (window.__bomSmartFill?.destroy) window.__bomSmartFill.destroy();
-    const APP_VERSION = "v1.3.1";
+    const APP_VERSION = "v1.4.0";
     const STORAGE_KEY = "bomCopilot.v1.1.lastInput";
     const dayFields = ["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"];
     const dayByIndex = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -2704,24 +2704,49 @@ void((() => {
         #bom-smart-fill-panel .history-tip { margin-top: 6px; font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.5; }
         #bom-smart-fill-panel .queue { display: grid; gap: 6px; margin-top: 8px; }
         #bom-smart-fill-panel .queue-empty { font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.5; }
-        #bom-smart-fill-panel .queue-head { display: flex; align-items: baseline; gap: 6px; }
-        #bom-smart-fill-panel .queue-head strong { font-size: 12px; color: rgba(0,0,0,.78); }
-        #bom-smart-fill-panel .queue-head span { font-size: 10.5px; color: rgba(0,0,0,.42); }
-        #bom-smart-fill-panel .queue-row { display: grid; gap: 4px; padding: 8px 10px; border: .5px solid rgba(0,0,0,.1); border-radius: 10px; background: #fff; }
-        #bom-smart-fill-panel .queue-row.on-page { border-color: rgba(8,127,116,.4); background: #f0fdfa; }
-        #bom-smart-fill-panel .queue-main { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
-        #bom-smart-fill-panel .queue-main b { font-size: 12px; color: rgba(0,0,0,.78); }
-        #bom-smart-fill-panel .queue-main span { font-size: 10.5px; color: rgba(0,0,0,.5); }
         #bom-smart-fill-panel .queue-tag { padding: 0 5px; border-radius: 999px; background: #fffbeb; border: .5px solid rgba(181,71,8,.3); color: #92400e; font-size: 9.5px; }
-        #bom-smart-fill-panel .queue-pre { font-size: 10.5px; color: rgba(0,0,0,.5); }
-        #bom-smart-fill-panel .queue-pre.ok { color: #087f74; }
-        #bom-smart-fill-panel .queue-pre.warn { color: #b54708; }
-        #bom-smart-fill-panel .queue-actions { display: flex; align-items: center; gap: 6px; }
-        #bom-smart-fill-panel .queue-actions .secondary-btn { min-height: 28px; padding: 0 10px; font-size: 11.5px; }
-        #bom-smart-fill-panel .queue-state { margin-right: auto; font-size: 10.5px; font-weight: 600; color: rgba(0,0,0,.45); }
-        #bom-smart-fill-panel .queue-state.mid { color: #b54708; }
-        #bom-smart-fill-panel .queue-state.ok { color: #087f74; }
-        #bom-smart-fill-panel .queue-saved { border: 0; background: transparent; color: #087f74; font-size: 11px; font-weight: 600; }
+        #bom-smart-fill-panel .wizard { display: grid; gap: 8px; margin-top: 8px; }
+        #bom-smart-fill-panel .wizard-head { display: flex; align-items: baseline; justify-content: space-between; }
+        #bom-smart-fill-panel .wizard-head strong { font-size: 12px; color: rgba(0,0,0,.78); }
+        #bom-smart-fill-panel .wizard-head span { font-size: 10.5px; color: rgba(0,0,0,.45); }
+        #bom-smart-fill-panel .wizard-bar { height: 4px; border-radius: 999px; background: rgba(8,127,116,.12); overflow: hidden; }
+        #bom-smart-fill-panel .wizard-bar i { display: block; height: 100%; background: #087f74; border-radius: 999px; transition: width .25s ease; }
+        #bom-smart-fill-panel .wizard-focus { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid rgba(8,127,116,.3); border-radius: 12px; background: #f7fdfc; }
+        #bom-smart-fill-panel .wizard-focus.saved { border-color: rgba(6,118,71,.3); background: #f6fef9; }
+        #bom-smart-fill-panel .wizard-focus.applied { border-color: rgba(181,71,8,.35); background: #fffdf7; }
+        #bom-smart-fill-panel .wizard-focus-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        #bom-smart-fill-panel .wizard-focus-head b { font-size: 12.5px; color: rgba(0,0,0,.82); }
+        #bom-smart-fill-panel .wizard-chip { padding: 1px 6px; border-radius: 999px; font-size: 9.5px; }
+        #bom-smart-fill-panel .wizard-chip.processed { background: #fffbeb; border: .5px solid rgba(181,71,8,.3); color: #92400e; }
+        #bom-smart-fill-panel .wizard-chip.applied { background: #fff7ed; border: .5px solid rgba(181,71,8,.3); color: #b54708; }
+        #bom-smart-fill-panel .wizard-chip.saved { background: #ecfdf3; border: .5px solid rgba(6,118,71,.3); color: #067647; }
+        #bom-smart-fill-panel .wizard-pre { font-size: 11px; color: rgba(0,0,0,.55); }
+        #bom-smart-fill-panel .wizard-pre.warn { color: #b54708; }
+        #bom-smart-fill-panel .wizard-pre.ok { color: #067647; }
+        #bom-smart-fill-panel .wizard-diff { display: grid; gap: 3px; padding: 6px 8px; border-radius: 8px; background: #fff; border: .5px solid rgba(0,0,0,.07); }
+        #bom-smart-fill-panel .wizard-line { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: rgba(0,0,0,.6); min-width: 0; }
+        #bom-smart-fill-panel .wizard-line code { font-size: 10.5px; color: rgba(0,0,0,.72); }
+        #bom-smart-fill-panel .wizard-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #bom-smart-fill-panel .wizard-line b { margin-left: auto; color: rgba(0,0,0,.78); white-space: nowrap; font-weight: 600; }
+        #bom-smart-fill-panel .wizard-line.extra { color: rgba(0,0,0,.5); }
+        #bom-smart-fill-panel .wizard-actions { display: flex; gap: 8px; align-items: center; }
+        #bom-smart-fill-panel .wizard-primary { flex: 1; min-height: 32px; border: 0; border-radius: 9px; background: #087f74; color: #fff; font-size: 12.5px; font-weight: 700; }
+        #bom-smart-fill-panel .wizard-primary:hover:not(:disabled) { background: #066a61; }
+        #bom-smart-fill-panel .wizard-primary:disabled { background: rgba(0,0,0,.15); color: rgba(255,255,255,.9); }
+        #bom-smart-fill-panel .wizard-hint { font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.45; }
+        #bom-smart-fill-panel .wizard-mark { border: 0; background: transparent; padding: 0; color: rgba(0,0,0,.4); font-size: 10.5px; text-decoration: underline; cursor: pointer; }
+        #bom-smart-fill-panel .wizard-list { display: grid; gap: 4px; }
+        #bom-smart-fill-panel .wizard-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: .5px solid rgba(0,0,0,.08); border-radius: 8px; background: #fff; cursor: pointer; text-align: left; }
+        #bom-smart-fill-panel .wizard-item.focus { border-color: rgba(8,127,116,.4); background: #f0fdfa; }
+        #bom-smart-fill-panel .wizard-dot { flex: 0 0 auto; width: 16px; height: 16px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; background: rgba(0,0,0,.06); color: rgba(0,0,0,.45); }
+        #bom-smart-fill-panel .wizard-item.saved .wizard-dot { background: rgba(6,118,71,.12); color: #067647; }
+        #bom-smart-fill-panel .wizard-item.applied .wizard-dot { background: rgba(181,71,8,.12); color: #b54708; }
+        #bom-smart-fill-panel .wizard-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+        #bom-smart-fill-panel .wizard-item-main b { font-size: 11.5px; color: rgba(0,0,0,.75); font-weight: 600; }
+        #bom-smart-fill-panel .wizard-item-main small { font-size: 10px; color: rgba(0,0,0,.45); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #bom-smart-fill-panel .wizard-item-state { flex: 0 0 auto; font-size: 10px; color: rgba(0,0,0,.4); }
+        #bom-smart-fill-panel .wizard-item.saved .wizard-item-state { color: #067647; }
+        #bom-smart-fill-panel .wizard-item.applied .wizard-item-state { color: #b54708; }
       `;
       root.appendChild(rowStyle);
       const toolsBar = root.querySelector(".tools");
@@ -3883,7 +3908,8 @@ void((() => {
       const historyBox = document.createElement("div");
       historyBox.className = "eng-batch history-box";
       historyBox.innerHTML = `
-        <div class="eng-batch-head"><strong>改历史周</strong><span>粘贴修订宽表后，这里会自动列出要改的周，逐周预检、逐周应用</span></div>
+        <div class="eng-batch-head"><strong>改历史周</strong><span>逐周：去这一周 → 应用 → 在 TIM 保存 → 自动核对 → 下一周</span></div>
+        <div class="queue" data-role="queue"></div>
         <div class="history-pick">
           <select data-role="weekPick" aria-label="选择历史周"><option value="">周列表读取中…</option></select>
           <button class="secondary-btn" type="button" data-action="histJump">跳到这一周</button>
@@ -3892,8 +3918,7 @@ void((() => {
           <button class="secondary-btn" type="button" data-action="histHome">回到本周</button>
         </div>
         <div class="history-week" data-role="historyWeek">当前页：读取中…</div>
-        <div class="queue" data-role="queue"></div>
-        <div class="history-tip">修订队列按周推进：去这一周 → 应用 → 在 TIM 保存 → 标记已保存 → 下一周。预检只读 TIM，不会改任何东西。已处理的周（Processed）可能要先在 TIM 重开才能保存。</div>
+        <div class="history-tip">预检只读 TIM，不会改任何东西；应用只改浏览器里的表格，从不保存、不提交。已处理（Processed）的周如果 TIM 不允许保存，需要先在 TIM 撤销/重开这一周再改。</div>
         <div class="eng-batch-status" data-role="historyState"></div>`;
       engBatchBox.after(historyBox);
       const historyWeekEl = historyBox.querySelector('[data-role="historyWeek"]');
@@ -3945,9 +3970,14 @@ void((() => {
       }
       const queueEl = historyBox.querySelector('[data-role="queue"]');
       const QUEUE_KEY = "bomCopilot.v1.1.queue";
-      let queueState = { sig: "", states: {}, pre: {} };
+      const DAY_SHORT = { saturday: "Sat", sunday: "Sun", monday: "Mon", tuesday: "Tue", wednesday: "Wed", thursday: "Thu", friday: "Fri" };
+      let queueState = { sig: "", states: {}, pre: {}, focus: "" };
       let queueHtmlSig = "";
       let queueBusy = false;
+      let verifyTimer = null;
+      let verifyWeekEnd = "";
+      let verifyEndsAt = 0;
+      let verifyBusy = false;
       function planWeekSig(week) {
         return `${week.weekEnd}:${week.total}:${week.items.length}`;
       }
@@ -3964,55 +3994,228 @@ void((() => {
         const sig = planQueueSig();
         if (!sig) {
           if (queueState.sig) {
-            queueState = { sig: "", states: {}, pre: {} };
+            stopWeekVerify();
+            queueState = { sig: "", states: {}, pre: {}, focus: "" };
             saveQueueState();
           }
           return false;
         }
         if (queueState.sig === sig) return true;
-        queueState = { sig, states: {}, pre: {} };
+        stopWeekVerify();
+        queueState = { sig, states: {}, pre: {}, focus: "" };
         try {
           const raw = JSON.parse(sessionStorage.getItem(QUEUE_KEY) || "null");
-          if (raw && raw.sig === sig) queueState = { sig, states: raw.states || {}, pre: raw.pre || {} };
+          if (raw && raw.sig === sig) queueState = { sig, states: raw.states || {}, pre: raw.pre || {}, focus: String(raw.focus || "") };
         } catch {}
         saveQueueState();
         return true;
       }
+      function currentFocusWeek() {
+        const weeks = currentPlan.weeks;
+        if (queueState.focus && weeks.some((week) => week.weekEnd === queueState.focus)) return queueState.focus;
+        const todo = weeks.find((week) => queueState.states[week.weekEnd] !== "saved");
+        return (todo || weeks[0]).weekEnd;
+      }
+      function nextTodoWeek(afterWeekEnd) {
+        const weeks = currentPlan.weeks;
+        const index = Math.max(weeks.findIndex((week) => week.weekEnd === afterWeekEnd), 0);
+        for (let i = index + 1; i < weeks.length; i += 1) {
+          if (queueState.states[weeks[i].weekEnd] !== "saved") return weeks[i].weekEnd;
+        }
+        for (let i = 0; i < index; i += 1) {
+          if (queueState.states[weeks[i].weekEnd] !== "saved") return weeks[i].weekEnd;
+        }
+        return "";
+      }
+      function stopWeekVerify() {
+        if (verifyTimer) {
+          clearInterval(verifyTimer);
+          verifyTimer = null;
+        }
+        verifyWeekEnd = "";
+        verifyEndsAt = 0;
+      }
+      function startWeekVerify(weekEnd) {
+        if (!weekEnd || !currentPlan || currentPlan.mode !== "target") return;
+        if (!ensureQueueState()) return;
+        if (queueState.states[weekEnd] === "saved") return;
+        if (verifyTimer && verifyWeekEnd === weekEnd) return;
+        stopWeekVerify();
+        verifyWeekEnd = weekEnd;
+        verifyEndsAt = Date.now() + 5 * 60 * 1000;
+        verifyWeek(weekEnd, { silent: true });
+        verifyTimer = setInterval(() => {
+          if (!findTimesheetVm()) {
+            stopWeekVerify();
+            return;
+          }
+          if (Date.now() > verifyEndsAt) {
+            stopWeekVerify();
+            if (historyBox.classList.contains("open")) {
+              setHistoryState(`${weekLabel(weekEnd)} 还没读到保存后的数据。在 TIM 点「保存」后回到这一周点「立即核对」，或手动标记已保存。`, "warn");
+            }
+            return;
+          }
+          verifyWeek(weekEnd, { silent: true });
+        }, 6000);
+      }
+      async function verifyWeek(weekEnd, options = {}) {
+        if (verifyBusy) return false;
+        if (!ensureQueueState()) return false;
+        if (queueState.states[weekEnd] === "saved") {
+          stopWeekVerify();
+          return true;
+        }
+        const week = currentPlan.weeks.find((item) => item.weekEnd === weekEnd);
+        const hit = historyWeeks().find((item) => item.weekEnd === weekEnd);
+        if (!week || !hit) return false;
+        verifyBusy = true;
+        if (options.manual) setHistoryState(`正在读回 ${weekLabel(weekEnd)} 的 TIM 数据核对…`, "");
+        try {
+          const rows = await fetchWeekRows(hit.id);
+          const diff = await previewOrApplyPlan(currentPlan, week, { preflight: true, table: rows });
+          const changeCount = Array.isArray(diff.changes) ? diff.changes.length : 0;
+          const addedCount = Array.isArray(diff.newEntries) ? diff.newEntries.length : 0;
+          const missCount = Array.isArray(diff.misses) ? diff.misses.length : 0;
+          const ambiguousCount = Array.isArray(diff.ambiguous) ? diff.ambiguous.length : 0;
+          const shortCount = Array.isArray(diff.shortfalls) ? diff.shortfalls.length : 0;
+          const consistent = !changeCount && !addedCount && !missCount && !ambiguousCount && !shortCount && !diff.clearRows;
+          if (consistent) {
+            queueState.states[weekEnd] = "saved";
+            saveQueueState();
+            stopWeekVerify();
+            renderQueue();
+            setHistoryState(`${weekLabel(weekEnd)} 已在 TIM 生效 ✓`, "ok");
+            return true;
+          }
+          if (options.manual) {
+            const parts = [];
+            if (changeCount) parts.push(`${changeCount} 处还没生效`);
+            if (addedCount) parts.push(`${addedCount} 行还没新增`);
+            if (missCount) parts.push(`${missCount} 项找不到旧行`);
+            if (diff.clearRows) parts.push(`${diff.clearRows} 行还没清除`);
+            setHistoryState(`TIM 里还没生效：${parts.join("、") || "仍有差异"}。在 TIM 点「保存」后再核对。`, "warn");
+          }
+        } catch (err) {
+          if (options.manual) setHistoryState(`核对失败：${(err && err.message) || err}`, "warn");
+        } finally {
+          verifyBusy = false;
+        }
+        return false;
+      }
       function markQueueApplied(weekEnd) {
         if (!weekEnd || !ensureQueueState()) return;
-        if (queueState.states[weekEnd] === "saved") return;
+        if (queueState.states[weekEnd] === "saved") {
+          stopWeekVerify();
+          return;
+        }
         queueState.states[weekEnd] = "applied";
+        queueState.focus = weekEnd;
         saveQueueState();
-        if (historyBox.classList.contains("open")) renderQueue();
+        if (historyBox.classList.contains("open")) {
+          renderQueue();
+          setHistoryState(`${weekLabel(weekEnd)} 已填入表格（未保存）。去 TIM 点「保存」，我会自动读回核对。`, "");
+        }
+        startWeekVerify(weekEnd);
+      }
+      function wizardHint(state, isPage, hit, weekEnd) {
+        if (!hit) return "TIM 周列表里没有这一周，既不能跳转，也不能自动核对。";
+        if (state === "saved") {
+          const next = nextTodoWeek(weekEnd);
+          return next ? "已读回 TIM 确认生效。接下来处理下一周。" : "所有周都已在 TIM 生效。总工时和提交请在 TIM 里自行确认。";
+        }
+        if (state === "applied") {
+          return isPage
+            ? "已填入浏览器表格，但还没保存。现在去 TIM 点「保存」，我会每 6 秒读回核对，生效后自动打勾。"
+            : "这一周已经填过、还没保存。跳回去后在 TIM 点「保存」，再点「立即核对」。";
+        }
+        return isPage
+          ? "点「应用这一周」只改浏览器里的表格，不会保存。填完请在 TIM 点「保存」。"
+          : "点上面的按钮跳到这一周，粘贴的修订宽表会保留，然后点「应用这一周」。";
       }
       function renderQueue() {
         if (!ensureQueueState()) {
           if (queueHtmlSig !== "empty") {
-            queueEl.innerHTML = '<div class="queue-empty">粘贴修订宽表后，这里会列出要改的周、预检结果和逐周进度。</div>';
+            queueEl.innerHTML = '<div class="queue-empty">粘贴修订宽表后，这里会按周列出预检结果，并带你逐周应用、保存、核对。</div>';
             queueHtmlSig = "empty";
           }
           return;
         }
         const page = pageWeekInfo();
         const weeks = historyWeeks();
-        const rows = currentPlan.weeks.map((week) => {
+        const total = currentPlan.weeks.length;
+        const done = currentPlan.weeks.filter((week) => queueState.states[week.weekEnd] === "saved").length;
+        const focusWeekEnd = currentFocusWeek();
+        const focusIndex = Math.max(currentPlan.weeks.findIndex((week) => week.weekEnd === focusWeekEnd), 0);
+        const focusWeek = currentPlan.weeks[focusIndex];
+        const focusHit = weeks.find((w) => w.weekEnd === focusWeek.weekEnd);
+        const focusPre = queueState.pre[focusWeek.weekEnd];
+        const focusState = queueState.states[focusWeek.weekEnd] || "pending";
+        const isPage = page.weekEnd === focusWeek.weekEnd;
+        const preText = focusPre ? focusPre.text : "预检中…";
+        const preKind = focusPre ? focusPre.kind : "none";
+        const chips = [
+          focusHit && focusHit.processed ? '<span class="wizard-chip processed">Processed</span>' : "",
+          focusState === "saved" ? '<span class="wizard-chip saved">已生效</span>' : focusState === "applied" ? '<span class="wizard-chip applied">待保存</span>' : "",
+        ].join("");
+        const detail = focusPre && Array.isArray(focusPre.detail) ? focusPre.detail : [];
+        const detailLines = detail.map((item) => {
+          const day = DAY_SHORT[item.day] || item.day;
+          const from = Number(item.from || 0).toFixed(1);
+          const to = Number(item.to || 0).toFixed(1);
+          return `<div class="wizard-line"><code>${escapeHtml(item.eng || "")}</code><span>${escapeHtml(item.act || "")}</span><b>${escapeHtml(day)} ${from} → ${to}h</b></div>`;
+        });
+        const restCount = focusPre && focusPre.changeCount > detail.length ? focusPre.changeCount - detail.length : 0;
+        if (restCount) detailLines.push(`<div class="wizard-line extra">…还有 ${restCount} 处修改</div>`);
+        if (focusPre && focusPre.added) detailLines.push(`<div class="wizard-line extra">新增 ${focusPre.added} 行 · +${Number(focusPre.addedHours || 0).toFixed(1)}h</div>`);
+        if (focusPre && focusPre.cleared) detailLines.push(`<div class="wizard-line extra">清 ${focusPre.cleared} 行（扣到 0）</div>`);
+        const diffHtml = detailLines.length ? `<div class="wizard-diff">${detailLines.join("")}</div>` : "";
+        let primary = "";
+        let mark = "";
+        if (focusState === "saved") {
+          const next = nextTodoWeek(focusWeek.weekEnd);
+          primary = next
+            ? `<button class="wizard-primary" type="button" data-action="queueNext" data-weekend="${escapeHtml(focusWeek.weekEnd)}">下一周：${escapeHtml(weekLabel(next))}</button>`
+            : `<button class="wizard-primary" type="button" disabled>${total} 周全部生效 ✓</button>`;
+        } else if (!focusPre) {
+          primary = '<button class="wizard-primary" type="button" disabled>预检中…</button>';
+        } else if (focusState === "applied") {
+          primary = isPage
+            ? `<button class="wizard-primary" type="button" data-action="queueVerify" data-weekend="${escapeHtml(focusWeek.weekEnd)}">立即核对是否已保存</button>`
+            : `<button class="wizard-primary" type="button" data-action="queueGo" data-weekend="${escapeHtml(focusWeek.weekEnd)}"${focusHit ? "" : " disabled"}>去这一周保存</button>`;
+          mark = `<button class="wizard-mark" type="button" data-action="queueSaved" data-weekend="${escapeHtml(focusWeek.weekEnd)}">手动标记已保存</button>`;
+        } else {
+          primary = isPage
+            ? `<button class="wizard-primary" type="button" data-action="queueApply" data-weekend="${escapeHtml(focusWeek.weekEnd)}">应用这一周</button>`
+            : `<button class="wizard-primary" type="button" data-action="queueGo" data-weekend="${escapeHtml(focusWeek.weekEnd)}"${focusHit ? "" : " disabled"}>${focusHit ? "去这一周并处理" : "TIM 里没有这一周"}</button>`;
+        }
+        const listItems = currentPlan.weeks.map((week) => {
           const hit = weeks.find((w) => w.weekEnd === week.weekEnd);
           const pre = queueState.pre[week.weekEnd];
           const state = queueState.states[week.weekEnd] || "pending";
-          const isPage = page.weekEnd === week.weekEnd;
-          const processed = hit ? hit.processed : false;
-          const preKind = pre ? pre.kind : "none";
-          const preText = pre ? pre.text : "预检中…";
-          const stateText = state === "saved" ? "已保存" : state === "applied" ? "已填入页面" : "待处理";
-          const actionLabel = isPage ? (state === "pending" ? "应用这一周" : "重新应用") : "去这一周";
-          const savedBtn = state === "applied" ? `<button class="queue-saved" type="button" data-action="queueSaved" data-weekend="${escapeHtml(week.weekEnd)}">标记已保存</button>` : "";
-          return `<div class="queue-row${isPage ? " on-page" : ""}">
-            <div class="queue-main"><b>${escapeHtml(weekLabel(week.weekEnd))}</b><span>${week.items.length} 项 · +${week.plus.toFixed(1)} / ${week.minus.toFixed(1)}h</span>${processed ? '<span class="queue-tag">Processed</span>' : ""}</div>
-            <div class="queue-pre ${preKind}">${escapeHtml(preText)}</div>
-            <div class="queue-actions"><span class="queue-state ${state === "saved" ? "ok" : state === "applied" ? "mid" : ""}">${stateText}</span><button class="secondary-btn queue-go" type="button" data-action="queueGo" data-weekend="${escapeHtml(week.weekEnd)}"${hit || isPage ? "" : " disabled"}>${actionLabel}</button>${savedBtn}</div>
-          </div>`;
+          const dot = state === "saved" ? "✓" : state === "applied" ? "●" : "○";
+          const stateText = state === "saved" ? "已生效" : state === "applied" ? "待保存" : "待处理";
+          const proc = hit && hit.processed ? ' <span class="queue-tag">Processed</span>' : "";
+          const focusClass = week.weekEnd === focusWeek.weekEnd ? " focus" : "";
+          return `<button class="wizard-item ${state}${focusClass}" type="button" data-action="queueFocus" data-weekend="${escapeHtml(week.weekEnd)}">
+            <span class="wizard-dot">${dot}</span>
+            <span class="wizard-item-main"><b>${escapeHtml(weekLabel(week.weekEnd))}${proc}</b><small>${escapeHtml(pre ? pre.text : "预检中…")}</small></span>
+            <span class="wizard-item-state">${stateText}</span>
+          </button>`;
         }).join("");
-        const html = `<div class="queue-head"><strong>修订队列</strong><span>${currentPlan.weeks.length} 周 · 预检只读，不写 TIM</span></div>${rows}`;
+        const percent = total ? Math.round((done / total) * 100) : 0;
+        const html = `<div class="wizard">
+          <div class="wizard-head"><strong>修订进度</strong><span>${done}/${total} 周已生效</span></div>
+          <div class="wizard-bar"><i style="width:${percent}%"></i></div>
+          <div class="wizard-focus ${focusState}">
+            <div class="wizard-focus-head"><b>第 ${focusIndex + 1}/${total} 周 · ${escapeHtml(weekLabel(focusWeek.weekEnd))}</b>${chips}</div>
+            <div class="wizard-pre ${preKind}">${escapeHtml(preText)}</div>
+            ${diffHtml}
+            <div class="wizard-actions">${primary}${mark}</div>
+            <div class="wizard-hint">${escapeHtml(wizardHint(focusState, isPage, focusHit, focusWeek.weekEnd))}</div>
+          </div>
+          <div class="wizard-list">${listItems}</div>
+        </div>`;
         if (html !== queueHtmlSig) {
           queueEl.innerHTML = html;
           queueHtmlSig = html;
@@ -4052,19 +4255,32 @@ void((() => {
               try {
                 const rows = await fetchWeekRows(hit.id);
                 const diff = await previewOrApplyPlan(currentPlan, week, { preflight: true, table: rows });
-                const changeCount = Array.isArray(diff.changes) ? diff.changes.length : 0;
-                const addedCount = Array.isArray(diff.newEntries) ? diff.newEntries.length : 0;
+                const changes = Array.isArray(diff.changes) ? diff.changes : [];
+                const addedList = Array.isArray(diff.newEntries) ? diff.newEntries : [];
                 const missCount = Array.isArray(diff.misses) ? diff.misses.length : 0;
                 const ambiguousCount = Array.isArray(diff.ambiguous) ? diff.ambiguous.length : 0;
                 const parts = [];
-                if (changeCount) parts.push(`改 ${changeCount} 处`);
-                if (addedCount) parts.push(`新增 ${addedCount} 行`);
+                if (changes.length) parts.push(`改 ${changes.length} 处`);
+                if (addedList.length) parts.push(`新增 ${addedList.length} 行`);
                 if (diff.clearRows) parts.push(`清 ${diff.clearRows} 行`);
                 if (!parts.length) parts.push("与 TIM 一致");
                 if (missCount) parts.push(`${missCount} 项找不到旧行`);
                 if (ambiguousCount) parts.push(`${ambiguousCount} 项匹配到多行`);
-                const kind = missCount ? "warn" : changeCount || addedCount || diff.clearRows ? "diff" : "ok";
-                queueState.pre[week.weekEnd] = { sig, kind, text: parts.join(" · ") };
+                const kind = missCount || ambiguousCount ? "warn" : changes.length || addedList.length || diff.clearRows ? "diff" : "ok";
+                queueState.pre[week.weekEnd] = {
+                  sig,
+                  kind,
+                  text: parts.join(" · "),
+                  detail: changes.slice(0, 8).map((change) => ({ eng: change.engCode, act: change.activity, day: change.day, from: change.from, to: change.to })),
+                  changeCount: changes.length,
+                  added: addedList.length,
+                  addedHours: round1(addedList.reduce((sum, entry) => sum + totalHours(entry), 0)),
+                  cleared: diff.clearRows || 0,
+                };
+                if (kind === "ok" && queueState.states[week.weekEnd] !== "saved") {
+                  queueState.states[week.weekEnd] = "saved";
+                  if (verifyWeekEnd === week.weekEnd) stopWeekVerify();
+                }
               } catch (err) {
                 queueState.pre[week.weekEnd] = { sig, kind: "warn", text: `预检失败：${(err && err.message) || err}` };
               }
@@ -4076,16 +4292,66 @@ void((() => {
           const diffTotal = all.filter((pre) => pre.kind === "diff").length;
           const okTotal = all.filter((pre) => pre.kind === "ok").length;
           const warnTotal = all.filter((pre) => pre.kind === "warn").length;
-          setHistoryState(`预检完成：${diffTotal} 周需要修改，${okTotal} 周一致${warnTotal ? `，${warnTotal} 周需注意` : ""}。`, warnTotal ? "warn" : "ok");
+          setHistoryState(`预检完成：${diffTotal} 周需要修改，${okTotal} 周已一致${warnTotal ? `，${warnTotal} 周需注意` : ""}。`, warnTotal ? "warn" : "ok");
         } finally {
           queueBusy = false;
         }
       }
-      queueEl.addEventListener("click", (event) => {
+      queueEl.addEventListener("click", async (event) => {
         const btn = event.target.closest("button[data-weekend]");
-        if (!btn) return;
+        if (!btn || btn.disabled) return;
         const weekEnd = btn.dataset.weekend;
-        if (btn.dataset.action === "queueGo") {
+        const action = btn.dataset.action;
+        if (action === "queueFocus") {
+          if (!ensureQueueState()) return;
+          if (queueState.focus === weekEnd) return;
+          queueState.focus = weekEnd;
+          saveQueueState();
+          renderQueue();
+          return;
+        }
+        if (action === "queueSaved") {
+          if (!ensureQueueState()) return;
+          queueState.states[weekEnd] = "saved";
+          if (verifyWeekEnd === weekEnd) stopWeekVerify();
+          saveQueueState();
+          renderQueue();
+          setHistoryState(`${weekLabel(weekEnd)} 已标记保存。`, "ok");
+          return;
+        }
+        if (action === "queueVerify") {
+          await verifyWeek(weekEnd, { manual: true });
+          return;
+        }
+        if (action === "queueApply") {
+          await run("fill");
+          if (pendingApplySignature) setHistoryState("再点一次「应用这一周」确认这次修改。", "warn");
+          return;
+        }
+        if (action === "queueNext") {
+          if (!ensureQueueState()) return;
+          const next = nextTodoWeek(weekEnd);
+          if (!next) {
+            setHistoryState("所有周都已在 TIM 生效 ✓", "ok");
+            return;
+          }
+          queueState.focus = next;
+          saveQueueState();
+          renderQueue();
+          const hit = historyWeeks().find((w) => w.weekEnd === next);
+          if (!hit) {
+            setHistoryState(`TIM 周列表里没有 ${weekLabel(next)}，无法跳转。`, "warn");
+            return;
+          }
+          if (pageWeekInfo().weekEnd === next) {
+            setHistoryState(`已经在这一周（${weekLabel(next)}）。`, "");
+            return;
+          }
+          setHistoryState(`正在跳到 ${weekLabel(next)}…`, "");
+          jumpToWeek(hit.id);
+          return;
+        }
+        if (action === "queueGo") {
           if (pageWeekInfo().weekEnd === weekEnd) {
             run("fill");
             return;
@@ -4097,14 +4363,6 @@ void((() => {
           }
           setHistoryState(`正在跳到 ${weekLabel(weekEnd)}…`, "");
           jumpToWeek(hit.id);
-          return;
-        }
-        if (btn.dataset.action === "queueSaved") {
-          if (!ensureQueueState()) return;
-          queueState.states[weekEnd] = "saved";
-          saveQueueState();
-          renderQueue();
-          setHistoryState(`${weekLabel(weekEnd)} 已标记保存。`, "ok");
         }
       });
       function setHistoryState(message, kind = "") {
@@ -4121,8 +4379,14 @@ void((() => {
           const rows = vm.$data.tableData.filter((row) => !isBlankRow(row)).length;
           historyWeekEl.textContent = `当前页：${page.label} · ${rows} 行数据`;
           fillWeekPick();
+          const ready = ensureQueueState();
           renderQueue();
-          if (ensureQueueState() && !queueBusy) preflightPlanWeeks();
+          if (ready && !queueBusy) preflightPlanWeeks();
+          if (ready) {
+            if (verifyTimer && page.weekEnd !== verifyWeekEnd) stopWeekVerify();
+            const focusWeekEnd = currentFocusWeek();
+            if (!verifyTimer && page.weekEnd === focusWeekEnd && queueState.states[focusWeekEnd] === "applied") startWeekVerify(focusWeekEnd);
+          }
           return page;
         } catch (err) {
           historyWeekEl.textContent = "当前页：未识别到 TIM 工时表";
@@ -4495,6 +4759,7 @@ void((() => {
       clearInterval(historyTimer);
       historyTimer = null;
     }
+    stopWeekVerify();
     document.removeEventListener("pointerdown", menuOutsideHandler, true);
     window.removeEventListener("timcopilot:notices", noticesHandler);
     uninstallSystemErrorHooks();
