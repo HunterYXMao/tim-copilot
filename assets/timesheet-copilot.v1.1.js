@@ -1,6 +1,6 @@
 void((() => {
     if (window.__bomSmartFill?.destroy) window.__bomSmartFill.destroy();
-    const APP_VERSION = "v1.3";
+    const APP_VERSION = "v1.3.1";
     const STORAGE_KEY = "bomCopilot.v1.1.lastInput";
     const dayFields = ["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"];
     const dayByIndex = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -146,39 +146,55 @@ void((() => {
       const timeoutMs = options.timeoutMs || 20000;
       const headers = tokenHeaders();
       const payload = options.body == null ? null : JSON.stringify(options.body);
+      const sendOnce = () => new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open(method, url, true);
+        xhr.withCredentials = true;
+        xhr.timeout = timeoutMs;
+        Object.keys(headers).forEach((name) => {
+          try {
+            xhr.setRequestHeader(name, headers[name]);
+          } catch {}
+        });
+        xhr.onload = () => resolve({
+          status: xhr.status,
+          text: xhr.responseText || ""
+        });
+        xhr.onerror = () => reject(new Error("Failed to fetch"));
+        xhr.ontimeout = () => reject(Object.assign(new Error("timeout"), {
+          name: "TimeoutError"
+        }));
+        xhr.onabort = () => reject(Object.assign(new Error("aborted"), {
+          name: "AbortError"
+        }));
+        xhr.send(payload);
+      });
       let status = 0;
       let text = "";
-      try {
-        const result = await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open(method, url, true);
-          xhr.withCredentials = true;
-          xhr.timeout = timeoutMs;
-          Object.keys(headers).forEach((name) => {
-            try {
-              xhr.setRequestHeader(name, headers[name]);
-            } catch {}
-          });
-          xhr.onload = () => resolve({
-            status: xhr.status,
-            text: xhr.responseText || ""
-          });
-          xhr.onerror = () => reject(new Error("Failed to fetch"));
-          xhr.ontimeout = () => reject(Object.assign(new Error("timeout"), {
-            name: "TimeoutError"
-          }));
-          xhr.onabort = () => reject(Object.assign(new Error("aborted"), {
-            name: "AbortError"
-          }));
-          xhr.send(payload);
-        });
-        status = result.status;
-        text = result.text;
-      } catch (error) {
-        if (error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-          throw new Error(`${method} ${url} 请求超时（${Math.round(timeoutMs / 1000)}s），请检查网络或刷新后重试`);
+      let lastError = null;
+      // TIM 网关偶发掐断连接，网络错误自动重试一次（全部接口均为只读，重试无副作用）
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const result = await sendOnce();
+          status = result.status;
+          text = result.text;
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+          if (error && error.name && error.name !== "Error") break;
+          if (attempt === 0) await new Promise((done) => setTimeout(done, 400));
         }
-        throw new Error(`${method} ${url} 网络错误：${(error && error.message) || error}`);
+      }
+      if (lastError) {
+        console.warn("[TIM Copilot] 请求未成功", method, url, lastError);
+        if (lastError.name === "TimeoutError") {
+          throw new Error(`TIM 接口响应超时（${Math.round(timeoutMs / 1000)}s），请检查网络后重试`);
+        }
+        if (lastError.name === "AbortError") {
+          throw new Error("请求已取消，请重试");
+        }
+        throw new Error("网络请求未成功，请检查网络后重试");
       }
       let json;
       try {
@@ -194,7 +210,8 @@ void((() => {
         const detail = looksHtml ?
           `返回了 HTML（HTTP ${status}），接口地址或网关前缀不对` :
           json.msg || status;
-        throw new Error(`${method} ${url} failed: ${detail}`);
+        console.warn("[TIM Copilot] 接口返回异常", method, url, status, String(text || "").slice(0, 200));
+        throw new Error(`TIM 接口请求失败：${detail}`);
       }
       return json.data;
     }
@@ -1134,7 +1151,7 @@ void((() => {
           if (!result.error) result.error = String(err && err.message || err);
         }
       }));
-      result.loadedAt = Date.now();
+      result.loadedAt = result.error ? 0 : Date.now();
       state.myEng = result;
       return result;
     }
@@ -1219,6 +1236,7 @@ void((() => {
         issues: [],
         fixes: [],
         skipped: "",
+        retryable: false,
         inspected: 0,
       };
       if (rows.length < 2) {
@@ -1242,7 +1260,8 @@ void((() => {
       }
       const myEng = await loadMyEngLists(false);
       if (!myEng.byCode.size) {
-        result.skipped = myEng.error ? `读取你的 TIM 清单失败：${myEng.error}` : "读取你的 TIM 清单失败，跳过字段体检";
+        result.skipped = "你的 TIM 清单暂时读取失败，已跳过字段核对（不影响填写，可稍后重试）";
+        result.retryable = true;
         return result;
       }
       if (myEng.error) {
@@ -2902,7 +2921,8 @@ void((() => {
             rows: [],
             issues: [],
             fixes: [],
-            skipped: String(err && err.message || err)
+            skipped: String(err && err.message || err),
+            retryable: true
           };
         }
         if (token !== fieldCheckToken) return result;
@@ -2949,8 +2969,11 @@ void((() => {
 
       function renderFieldCheck(result) {
         if (result.skipped) {
+          const retry = result.retryable ? '<button type="button" data-field-action="retry">重试核对</button>' : "";
           fieldCheck.hidden = false;
-          fieldCheck.innerHTML = `<div class="field-check-head"><b>字段体检</b><span class="field-check-state">${escapeHtml(result.skipped)}</span></div>`;
+          fieldCheck.innerHTML = `<div class="field-check-head"><b>字段体检</b><span class="field-check-state warn">${escapeHtml(result.skipped)}</span>${retry}</div>`;
+          const retryButton = fieldCheck.querySelector('[data-field-action="retry"]');
+          if (retryButton) retryButton.addEventListener("click", () => runFieldCheck(textarea.value, { autoFix: false }));
           return;
         }
         const issues = result.issues || [];

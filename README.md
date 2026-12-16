@@ -1,4 +1,4 @@
-# Timesheet Copilot v1.3
+# Timesheet Copilot v1.3.1
 
 给 TIM 工时表用的填写小工具。打开后右侧出现面板，可以：
 

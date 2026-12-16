@@ -1,12 +1,12 @@
 {
-    "version":  "1.3.0",
+    "version":  "1.3.1",
     "force":  false,
     "channel":  "prod",
     "files":  [
                   {
                       "repoPath":  "assets/timesheet-copilot.v1.1.js",
                       "path":  "assets/timesheet-copilot.v1.1.js",
-                      "sha256":  "7c33f4024ab1f0b63261b785fc17979cabe5c261e509d573aeabaa1e6956811a"
+                      "sha256":  "f3ec56df5a3d5ea864cf5caaffeb039b9205b16620b26c05e56a48d991eab5bf"
                   },
                   {
                       "repoPath":  "launcher/open-copilot.ps1",
@@ -16,7 +16,7 @@
                   {
                       "repoPath":  "README.md",
                       "path":  "README.md",
-                      "sha256":  "4194ce0a0ce7566197d4941aec013f7801ad4ef4b59f4fe7e5af27975113e375"
+                      "sha256":  "f347a1f55f0d75cabb6ef2dc8d2e4f402230bf7188bf3f233e1704fa5a4a30e6"
                   }
               ],
     "notices":  [
