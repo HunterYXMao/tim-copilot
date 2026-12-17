@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; form-action 'none'">
+<title>TIM Copilot · 本地复测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f6;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;color:#1c3133;font-variant-numeric:tabular-nums}
+#lab{font-size:14px;line-height:1.6;margin:0 559px 0 0;padding:24px clamp(16px,3vw,50px) 48px;max-width:1050px}
+#lab h1{font-size:25px;margin:17px 0 8px;letter-spacing:-.4px}#lab h2{font-size:16px;margin:20px 0 8px}
+#lab p{margin:5px 0 12px}#lab .hint{color:#51656d;font-size:13px}
+#lab nav,#lab .bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#lab a,#lab .text{color:#07685f;text-decoration:none;font-weight:600}
+#lab select,#lab button{font:inherit;cursor:pointer;border-radius:7px;border:1px solid #bccdcc;min-height:38px;padding:6px 12px;background:white;color:#233c3e}
+#lab select{flex:1;min-width:0;max-width:100%}#lab button:disabled{opacity:.5;cursor:wait}
+#lab #start{background:#086a61;color:white;font-weight:600;border-color:#086a61}
+#lab .step{margin:16px 0;background:white;border:1px solid #d6e0e2;padding:13px 17px;border-radius:10px}
+#lab .step h2{margin:0 0 6px}#lab .step p:last-child{margin-bottom:0}
+#lab .step.bad{background:#fff4f0;border-color:#f1cebf;color:#90331c}
+#lab .step.good{background:#e7f9f1;border-color:#b7dfce;color:#056153}
+#lab .grid-wrap{overflow:auto;border:1px solid #dbe1e4;border-radius:9px;background:#fff}
+#lab table{width:100%;font-size:13px;text-align:left;border-collapse:collapse;white-space:nowrap}
+#lab th,#lab td{padding:8px 10px;border-bottom:1px solid #e8eeee}
+#lab th{font-weight:500;color:#576870;background:#e6eeef;font-size:12px}
+#lab td:nth-child(n+4){font-weight:600}#lab td:last-child{color:#06675f}
+#lab summary{cursor:pointer;color:#096960;margin:13px 0 4px}#lab ol{padding-left:22px;margin:0}
+#lab pre{font:12px/1.6 Consolas,monospace;overflow:auto;tab-size:14;white-space:pre;background:#fff;padding:10px;border:1px solid #d9e5e4;border-radius:6px}
+#lab #view{font-size:12px;color:#09695f;min-height:30px;padding:4px 10px}
+#lab .faux{position:absolute;left:0;top:0;width:3px;height:2px;overflow:hidden;pointer-events:none;opacity:0}
+body.hide-panel #bom-smart-fill-panel{display:none!important}body.hide-panel #lab{margin:0 auto}
+body:has(#bom-smart-fill-panel.two-col):not(.hide-panel) #lab{margin-right:918px;padding-left:18px;padding-right:18px}
+@media(max-width:1230px){body:has(#bom-smart-fill-panel.two-col):not(.hide-panel) #lab{margin-right:0}}
+@media(max-width:906px){#lab{margin:0 auto;padding-top:55px}#lab #view{position:fixed;top:5px;right:10px;z-index:2147483647}body:not(.hide-panel) #bom-smart-fill-panel{top:45px!important;bottom:unset!important;max-height:calc(100vh - 50px)!important}}
+</style></head>
+<body>
+<main id="lab">
+<nav><a href="../../README.md">使用说明</a><button id="view" type="button">收起工时面板</button></nav>
+<h1>工时填写复测</h1>
+<p class="hint">页面加载仓库里的当前脚本。所有项目、工时和接口响应均为本地示例，运行时不连接 TIM，不读取系统剪贴板。</p>
+<div class="bar"><select id="pick" aria-label="选择复现场景"></select><button type="button" id="start">运行此场景</button></div>
+<div class="step"><h2 id="caseTitle"></h2><p id="intro"></p><p><b>验收条件　</b><span id="expect"></span></p></div>
+<div class="step" id="result" role="status"><h2 id="outcome">准备就绪</h2><p id="note">点击「运行此场景」后，页面会用样例数据操作右侧工时面板。</p></div>
+<div id="app">
+<div class="bar"><h2>模拟 TIM 草稿　<span class="text" id="total"></span></h2><button type="button" id="mockSave">模拟保存</button></div>
+<div class="grid-wrap"><table><thead><tr><th>项目 / 活动</th><th>工时类型</th><th>描述</th><th>周一</th><th>周二</th><th>整周</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="el-table faux" aria-hidden="true"><div class="el-table__header-wrapper"><table><tr><th>Look Up</th><th>Engagement</th><th>Sat</th><th>Sun</th><th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th></tr></table></div></div>
+</div>
+<p class="hint" id="snapshot"></p>
+<details open><summary>操作记录</summary><ol id="log"></ol></details>
+<details><summary>查看粘贴样例</summary><pre id="raw"></pre></details>
+<p class="hint">复测覆盖侧栏的表格读写与界面状态。测试结束后可手动点撤销，或重跑场景回到起点。「模拟保存」只把当前示例复制到本地读回结果，不会保存或提交真实工时。</p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const A='90000001',B='90000002',C='90000003',end='2026-12-18';
+const dayKeys=['saturday','sunday','monday','tuesday','wednesday','thursday','friday'];
+const modes=[
+ ['change','更换工时类型','同一项目、活动和日期，周一 8 小时从 01 改为 03。','原 01 行移除后，应有一行 03 保留这 8 小时。'],
+ ['reject','新活动无效','周一 8 小时从项目甲换到项目丙。丙只接受 0002，仍选着甲的 0001。','拒绝不匹配的活动，原项目甲的 8 小时不变。'],
+ ['transfer','重复应用部分转出','甲原有 8 小时。同一组流水从甲转出 2 小时，转到乙，核对模拟保存结果，再粘贴相同流水。','第一次为甲 6、乙 2。再次核对仍应为甲 6、乙 2。'],
+ ['stale','同样总数，换项目和日期','先用甲周一 8 小时核对，再换成乙周二 8 小时，描述和合计均相同。','新计划要重新核对。在乙周二尚无工时时，不得宣称已经生效。'],
+ ['ambiguous','批量遇到两条候选行','同一项目和活动下有底稿甲 8 小时、底稿乙 4 小时。用底稿丙 2 小时启动批量。','暂停让人选行或确认新增。不能擅自修改任一旧行。'],
+ ['zero','原件与转出完全抵消','同一项目、活动和日期，8 小时原件与 8 小时转出相抵。','按项目说明，提示无需处理，不新增零小时行。'],
+ ['badDate','两笔中一笔日期无效','一笔是周一 6 小时，另一笔是 2 小时，日期写成“待补”。','先指出日期问题。用户未处理前不应静默只填 6 小时。'],
+ ['cold','直接打开本周全部行','已有一行 8 小时，刚打开面板，未粘贴 Excel。点击「本周全部行」。','显示已有记录并加载清单，不能留在等待粘贴的空白页。'],
+ ['daily','对照 · 普通填入与查重','两行普通周表，周一至周五每天分别 6 和 2 小时。填一次后再点一次填入。','首次合计 40 小时，再次点击只核对保存结果，不能重复追加。'],
+ ['wrongWeek','对照 · 跨周拦截','当前周截至 12 月 18 日，粘贴的流水截至 12 月 11 日。','阻止应用并保持原来 8 小时不变。']
+];
+const selected=new URL(location.href).searchParams.get('case');
+const [key,title,intro,expect]=modes.find(m=>m[0]===selected)||modes[0];
+modes.forEach(([k,t],i)=>$('pick').add(new Option(String(i+1).padStart(2,'0')+'   '+t,k,false,k===key)));
+$('caseTitle').textContent=title;$('intro').textContent=intro;$('expect').textContent=expect;
+const boot=(id,auto)=>{const url=new URL(location.href);url.search='';url.searchParams.set('case',id);if(auto)url.searchParams.set('run','1');location.replace(url.href)};
+$('pick').onchange=e=>boot(e.target.value,false);
+const toggle=t=>{document.body.classList.toggle('hide-panel',t);$('view').textContent=t?'展开工时面板':'收起工时面板'};
+$('view').onclick=()=>toggle(!document.body.classList.contains('hide-panel'));
+function makeRow(props={}){return {timeType:'01',type:'C',engCode:A,activity:'0001',description:'资料核对',loc1:'CHN',loc2:'CHANGSHA',monday:'8.0',rowTotal:'8.0',...props}}
+const initial=['daily','badDate'].includes(key)?[]:key==='ambiguous'?[makeRow({description:'底稿甲'}),makeRow({description:'底稿乙',monday:'4.0',rowTotal:'4.0'})]:[makeRow()];
+let saved=structuredClone(initial),reads=0;
+const model={timesheetId:18,timesheetHeader:end,tableData:structuredClone(initial),oldTableData:structuredClone(initial),weekPage:{total:[{id:18,weekEndStr:'December 18 2026'}]},tableOption:{column:[]},topData:['P','C','N','Total Time'].map(timesheetHeader=>({timesheetHeader,total:'0',...Object.fromEntries(dayKeys.map(d=>[d,'0']))}))};
+$('app').__vue__={$options:{name:'Timesheet'},$data:model,$children:[],$set(obj,k,v){obj[k]=v},$nextTick(fn){queueMicrotask(fn)},addRow(){model.tableData.push({})}};
+const active=()=>model.tableData.filter(r=>r.engCode),sum=r=>dayKeys.reduce((s,k)=>s+Number(r[k]||0),0),total=()=>active().reduce((s,r)=>s+sum(r),0);
+const hours=code=>active().filter(r=>r.engCode===code).reduce((s,r)=>s+sum(r),0);
+let previous='';
+function draw(){
+ const rows=active();const sig=JSON.stringify(rows);if(sig===previous)return;previous=sig;
+ $('total').textContent=total().toFixed(1)+' h';$('rows').replaceChildren();
+ for(const r of rows){
+  const line=$('rows').insertRow();
+  [r.engCode+' / '+r.activity,r.timeType,r.description,r.monday||'–',r.tuesday||'–',sum(r).toFixed(1)].forEach(v=>line.insertCell().textContent=v);
+ }
+ if(!rows.length){const cell=$('rows').insertRow().insertCell();cell.colSpan=6;cell.textContent='没有带项目的工时行'}
+}
+draw();$('snapshot').textContent='截至 2026 年 12 月 18 日。运行前共 '+active().length+' 行，'+total().toFixed(1)+' 小时。表格按每日单元格重新合计。';
+setInterval(draw,250);
+function mockStorage(){const map=new Map();return {getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k),clear:()=>map.clear()}}
+Object.defineProperty(window,'sessionStorage',{value:mockStorage()});
+Object.defineProperty(window,'localStorage',{value:mockStorage()});
+Object.defineProperty(navigator,'clipboard',{value:undefined});
+class MockRequest extends EventTarget{
+ open(method,url){this.url=new URL(url,'https://mock.invalid/')}
+ setRequestHeader(){}
+ send(){
+  const path=this.url.pathname,q=this.url.searchParams;let data;
+  if(path.endsWith('/my-eng'))data=q.get('engType')==='C'?[A,B,C].map((engCode,i)=>({engCode,engName:'示例项目'+'甲乙丙'[i]})):[];
+  else if(path.endsWith('/get-code-status'))data={engType:'C',engName:'示例',engActivities:[{code:'0002',description:'底稿整理'},...(q.get('engCode')===C?[]:[{code:'0001',description:'资料核对'}])]};
+  else if(path.endsWith('/dict_data/get'))data=[{workLocationCode:'CHANGSHA',workLocationName:'长沙'}];
+  else if(path.endsWith('/get-info')){reads++;data={itemList:structuredClone(saved)}}
+  else{this.status=404;this.responseText='{"code":1,"msg":"当前示例没有此接口"}'}
+  if(data!==undefined){this.status=200;this.responseText=JSON.stringify({code:0,data})}
+  setTimeout(()=>{this.onload?.();this.dispatchEvent(new Event('loadend'))},8);
+ }
+}
+window.XMLHttpRequest=MockRequest;
+const errors=[];
+window.addEventListener('error',e=>{if(e.message)errors.push(e.message)});
+</script>
+<script src="../../assets/timesheet-copilot.v1.1.js"></script>
+<script>
+const panel=sel=>document.querySelector('#bom-smart-fill-panel '+sel);
+const stat=()=>panel('.status')?.innerText||'';
+const log=text=>{const li=document.createElement('li');li.textContent=text;$('log').append(li)};
+$('mockSave').onclick=()=>{saved=structuredClone(model.tableData);log('已模拟保存 '+total()+' 小时。可以在助手中点「核对保存结果」。')};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(check,ms=2400){for(let n=0;n<ms;n+=30){if(check())return;await sleep(30)}throw new Error('未找到预期控件或响应。请确认面板脚本和控件名称。')}
+const tsv=(...rows)=>rows.map(r=>r.join('\t')).join('\n');
+const dated=(hours=8,eng=A,date='2026-12-14',state='Original',desc='资料核对',we=end)=>['01','C',eng,'0001',desc,date,hours,we,state];
+const wide=(...rows)=>tsv(['Time Type','Type','EngCode','Activity','Description','TransactionDate','ChargeHours','TransactionCycleDate','AmendStatusDesc'],...rows);
+const daily=tsv(['Time Type','Type','EngCode','Activity','Description','Loc1','Loc2','Sat','Sun','Mon','Tue','Wed','Thu','Fri'],['01','C',A,'0001','资料核对','CHN','CHANGSHA','','',6,6,6,6,6],['01','C',B,'0002','底稿整理','CHN','CHANGSHA','','',2,2,2,2,2]);
+const inputs={
+ change:[wide(dated())],reject:[wide(dated())],transfer:[wide(dated(2,A,'2026-12-14','Transfer Out'),dated(2,B,'2026-12-14','Transfer In'))],stale:[wide(dated()),wide(dated(8,B,'2026-12-15'))],
+ ambiguous:[wide(dated(2,A,'2026-12-14','Original','底稿丙'))],zero:[wide(dated(),dated(8,A,'2026-12-14','Transfer Out'))],badDate:[wide(dated(6),dated(2,B,'待补'))],
+ cold:[],daily:[daily],wrongWeek:[wide(dated(4,A,'2026-12-07','Original','资料核对','2026-12-11'))]
+}[key];
+$('raw').textContent=inputs.join('\n\n')||'此场景不粘贴数据。';
+async function paste(text){
+ const dt=new DataTransfer();dt.setData('text/plain',text);panel('.paste-zone').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}));
+ await sleep(60);await until(()=>panel('.status-badge')?.textContent!=='核对中');
+ log('粘贴 '+(text.split('\n').length-1)+' 笔，面板显示「'+stat()+'」。');
+}
+async function press(){
+ const btn=panel('.fill-button');if(btn.disabled){log('主按钮不可用。');return}
+ const label=btn.innerText;btn.click();await sleep(80);await until(()=>!btn.disabled);draw();
+ log('点击「'+label+'」后，'+total().toFixed(1)+' 小时。'+stat());
+}
+async function apply(){await press();if(panel('.fill-button').innerText.includes('确认应用'))await press();await sleep(400)}
+async function historyBox(){
+ panel('[aria-label="更多"]').click();panel('[data-menu-action="history"]').click();
+ await until(()=>panel('.wizard-pre')&&!panel('.wizard-pre').innerText.includes('核对中'));await sleep(100);
+ log('批量核对结果为「'+panel('.wizard-pre').innerText+'」。');
+}
+async function change(name,val){
+ panel('[data-target-action="edit"]').click();const sel=panel('[data-target-field="'+name+'"]');sel.value=val;
+ if(sel.value!==val)throw new Error('没有可选目标 '+val);sel.dispatchEvent(new Event('change',{bubbles:true}));await sleep(100);
+ log('在「换项目/活动」里修改 '+name+' 为 '+val+'。');
+}
+const pristine=()=>active().length===1&&hours(A)===8&&active()[0].activity==='0001'&&active()[0].timeType==='01';
+async function test(){
+ if(!window.__bomSmartFillPanel)throw new Error('请将本页保留在仓库的 review/timesheet 目录，确保能找到当前脚本。');
+ if(key==='cold'){
+  panel('[data-view="rows"]').click();await sleep(330);
+  const count=document.querySelectorAll('#bom-smart-fill-panel .ts-row').length;
+  log('点击「本周全部行」。'+(errors[0]||''));return [count===1&&!errors.length,'原表有 1 行，面板显示 '+count+' 行。'];
+ }
+ await paste(inputs[0]);
+ if(key==='daily'){
+  await press();const first=total();await press();
+  return [first===40&&total()===40&&/重复/.test(stat()),'第一次合计 '+first+' 小时，第二次点击后合计 '+total()+' 小时。'+stat()];
+ }
+ if(key==='change'){await change('timeType','03');await apply();
+  return [active().length===1&&active()[0].timeType==='03'&&hours(A)===8,'原有 8 小时。当前合计 '+total()+' 小时，03 行共 '+active().filter(r=>r.timeType==='03').length+' 条。'];
+ }
+ if(key==='reject'){await change('engCode',C);await apply();
+  return [pristine()&&/0001/.test(stat())&&panel('.fill-button').disabled,'新项目不接受原活动。甲的 8 小时还剩 '+hours(A)+' 小时。'+stat()];
+ }
+ if(key==='transfer'){
+  await apply();const first=[hours(A),hours(B)];saved=structuredClone(model.tableData);
+  log('让模拟读回结果等于刚才的草稿，核对保存结果后再粘贴相同流水。');await press();
+  const verified=panel('.status-badge').innerText==='已核对';await paste(inputs[0]);await apply();
+  const stable=first[0]===6&&first[1]===2&&hours(A)===6&&hours(B)===2;
+  return [stable&&verified&&panel('.fill-button').disabled,'第一次甲、乙分别为 '+first.join('、')+' 小时。第二次分别为 '+hours(A)+'、'+hours(B)+' 小时。'];
+ }
+ if(key==='stale'){
+  await historyBox();const n=reads;const matched=!!panel('.wizard-chip.saved');await paste(inputs[1]);
+  await until(()=>reads>n&&panel('.wizard-pre')&&!panel('.wizard-pre').innerText.includes('核对中'));
+  const wrong=Boolean(panel('.wizard-chip.saved'))&&hours(B)===0;
+  log('更换输入后，批量队列显示「'+panel('.wizard-head').innerText.replace(/\s+/g,' ')+'」。');
+  const extra=reads-n;if(wrong){panel('[data-autorun="start"]').click();await sleep(130);log(stat())}
+  return [matched&&extra>0&&!wrong&&hours(B)===0,'新输入要求乙周二 8 小时，当前乙有 '+hours(B)+' 小时。新输入触发 '+extra+' 次工时读回。'+(wrong?'队列仍标记已生效。':'旧标记已清除。')];
+ }
+ if(key==='ambiguous'){
+  await historyBox();panel('[data-autorun="start"]').click();await sleep(1150);draw();const a=active();
+  log('启动自动处理。'+stat());if(panel('[data-autorun="stop"]'))panel('[data-autorun="stop"]').click();
+  return [a.length===2&&Number(a[0].monday)===8&&Number(a[1].monday)===4&&!!panel('[data-conflict]')&&!panel('[data-conflict]:checked')&&/暂停/.test(stat()),'原两行分别为 8、4 小时，自动处理后为 '+a.map(r=>sum(r)).join('、')+' 小时。'];
+ }
+ await apply();
+ if(key==='zero')return [pristine(),'抵消后出现 '+active().filter(r=>sum(r)===0).length+' 行零工时记录，当前共 '+active().length+' 行。'];
+ if(key==='badDate')return [!active().length&&/日期|第\s*3\s*行/.test(document.getElementById('bom-smart-fill-panel').innerText),'输入两笔共 8 小时，当前写入 '+active().length+' 行、'+total()+' 小时。'+stat()];
+ if(key==='wrongWeek')return [pristine()&&/对应周|切换|先在 TIM/.test(stat()),stat()];
+}
+let ran=false;
+async function go(){
+ if(ran){boot(key,true);return}ran=true;
+ $('start').disabled=true;$('start').textContent='运行中…';$('pick').disabled=true;
+ $('outcome').textContent='正在操作工时面板';$('note').textContent='使用本地样例。通常几秒内完成。';
+ try{
+  const [pass,detail]=await test();$('result').className='step '+(pass?'good':'bad');
+  $('outcome').textContent=pass?'符合验收条件':'未通过验收';$('note').textContent=detail;
+ }catch(e){$('outcome').textContent='需检查复测环境';$('note').textContent=e.message;$('result').className='step bad'}
+ finally{
+  draw();$('start').disabled=false;$('start').textContent='重新运行';$('pick').disabled=false;
+  if(innerWidth<907||innerWidth<=1230&&document.querySelector('#bom-smart-fill-panel.two-col'))toggle(true);
+  document.body.dataset.completed='yes';
+ }
+}
+$('start').onclick=go;
+if(innerWidth<907)toggle(true);
+if(new URL(location.href).searchParams.get('run')==='1')go();
+</script></body></html>
