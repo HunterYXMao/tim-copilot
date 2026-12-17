@@ -1,6 +1,6 @@
 void((() => {
     if (window.__bomSmartFill?.destroy) window.__bomSmartFill.destroy();
-    const APP_VERSION = "v1.4.3";
+    const APP_VERSION = "v1.5.0";
     const STORAGE_KEY = "bomCopilot.v1.1.lastInput";
     const dayFields = ["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"];
     const dayByIndex = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -10,19 +10,11 @@ void((() => {
         lookups: new Map(),
         locations: new Map(),
       },
-      backup: null,
       undoStack: [],
       weekSnapshots: new Map(),
+      receipts: new Map(),
       systemErrors: [],
-      addedCount: 0,
-      myEng: { loadedAt: 0 },
-      clipboardTimer: null,
-      focusHandler: null,
-      visibilityHandler: null,
-      activityHandler: null,
-      documentPasteHandler: null,
-      clipboardBusy: false,
-      lastClipboardPollAt: 0,
+      myEng: { byCode: new Map(), loadedAt: 0 },
     };
     const textOf = (el) => (el?.innerText || el?.textContent || "").replace(/\s+/g, " ").trim();
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -56,9 +48,9 @@ void((() => {
       const raw = String(value || "").trim();
       const key = raw.toLowerCase().replace(/[\s_\-]+/g, "");
       if (!raw) return "C";
-      if (raw === "C" || key === "chargeable") return "C";
-      if (raw === "P" || key === "authorizedproject" || key === "authorisedproject") return "P";
-      if (raw === "N" || key === "nonchargeable") return "N";
+      if (key === "c" || key === "chargeable") return "C";
+      if (key === "p" || key === "authorizedproject" || key === "authorisedproject") return "P";
+      if (key === "n" || key === "nonchargeable") return "N";
       return raw;
     }
 
@@ -85,6 +77,8 @@ void((() => {
 
     function parseNumber(value) {
       if (value == null || value === "") return 0;
+      const numeric = Number(value);
+      if (Number.isFinite(numeric)) return numeric;
       const match = String(value).match(/-?\d+(?:\.\d+)?/);
       if (!match) return 0;
       const n = Number(match[0]);
@@ -137,7 +131,7 @@ void((() => {
         @keyframes bomFlashWrap { 0% { box-shadow: 0 0 0 3px rgba(8,127,116,.55); } 60% { box-shadow: 0 0 0 8px rgba(8,127,116,.18); } 100% { box-shadow: 0 0 0 0 rgba(8,127,116,0); } }
         .bom-flash-wrap { animation: bomFlashWrap 1.6s ease; }
         @keyframes bomToastIn { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
-        #bom-copilot-toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 0); z-index: 2147483646; max-width: min(560px, 90vw); padding: 10px 16px; border-radius: 12px; background: rgba(6,106,97,.96); color: #fff; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; box-shadow: 0 14px 34px rgba(16,24,40,.28); animation: bomToastIn .22s ease; pointer-events: none; }
+        #bom-copilot-toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 0); z-index: 2147483643; max-width: min(560px, 90vw); pointer-events: none; padding: 10px 16px; border-radius: 12px; background: rgba(6,106,97,.96); color: #fff; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; box-shadow: 0 14px 34px rgba(16,24,40,.28); animation: bomToastIn .22s ease; pointer-events: none; }
       `;
       document.head.appendChild(style);
     }
@@ -197,11 +191,6 @@ void((() => {
       }
     }
 
-    function assetUrl(fileName) {
-      const script = document.currentScript || document.querySelector("script[data-timesheet-copilot]");
-      return script?.src ? new URL(fileName, script.src).href : "";
-    }
-
     function tokenHeaders() {
       const headers = {
         "Content-Type": "application/json"
@@ -219,6 +208,7 @@ void((() => {
       const payload = options.body == null ? null : JSON.stringify(options.body);
       const sendOnce = () => new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        xhr.__copilotRead = true;
         xhr.open(method, url, true);
         xhr.withCredentials = true;
         xhr.timeout = timeoutMs;
@@ -309,7 +299,7 @@ void((() => {
     }
 
     function findTimesheetVm() {
-      const roots = [...visible("#app, .app-main, body").map((el) => el.__vue__), ...Array.from(document.querySelectorAll("*")).map((el) => el.__vue__), ].filter(Boolean);
+      const roots = visible("#app, .app-main, body").map((el) => el.__vue__).filter(Boolean);
       const seen = new WeakSet();
       let found = null;
       let foundScore = 0;
@@ -338,7 +328,8 @@ void((() => {
         }(vm.$children || []).forEach(visit);
       }
       roots.forEach(visit);
-      if (!found) throw new Error("Cannot find BOM timesheet Vue model.");
+      if (foundScore < 35) document.querySelectorAll("*").forEach((el) => visit(el.__vue__));
+      if (!found) throw new Error("尚未找到 TIM 工时表。");
       return found;
     }
 
@@ -355,11 +346,48 @@ void((() => {
       };
     }
 
+
+    const dayNames = ["周六", "周日", "周一", "周二", "周三", "周四", "周五"];
+    const dayLabel = (day) => dayNames[dayFields.indexOf(day)] || day;
+
+    function isHeader(headers) {
+      return headers.some((header) => /^(timetype|engcode|engagement(code|type)?|project(code)?|activity(code)?|engagementactivitycode|transactiondate|chargehours|weekend(ing|date)?)$/.test(header))
+        && headers.some((header) => /^(type|engtype|timetype|activity(code)?|engagementactivitycode|loc1|loc2|desc(ription)?|transactiondate|chargehours|hours|date|sat|sun|mon|tue|wed|thu|fri)/.test(header));
+    }
+
+    // Never extract a numeric fragment from a pasted duration or formula.
+    function sheetHours(value, rowNo, day = "", signed = false) {
+      const raw = String(value ?? "").trim();
+      if (!raw) return 0;
+      const n = Number(raw);
+      if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) || !Number.isFinite(n) ||
+          (!signed && n < 0) || Math.abs(n) > 24 || Math.abs(n - round1(n)) > 1e-7) {
+        throw new Error(`第 ${rowNo} 行${dayLabel(day)}工时「${raw}」无效，请输入${signed ? "-24 至 24" : "0 至 24"}之间的数字，最多一位小数。`);
+      }
+      return round1(n);
+    }
+
+    function sheetDate(value, rowNo, field) {
+      const raw = String(value ?? "").trim();
+      const iso = /^\d{5}$/.test(raw)
+        ? new Date((Number(raw) - 25569) * 86400000).toISOString().slice(0, 10)
+        : isoDate(raw);
+      const date = new Date(`${iso}T12:00:00`);
+      if (!iso || !Number.isFinite(date.getTime()) || isoDate(date) !== iso) {
+        throw new Error(`第 ${rowNo} 行${field}「${raw || "空"}」无效，请使用 YYYY-MM-DD。`);
+      }
+      return iso;
+    }
+
+    function readCycle(value, rowNo) {
+      return String(value || "").trim() ? sheetDate(value, rowNo, "周结束日期") : "";
+    }
+
     function parseExcel(text) {
       const rows = String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter((line) => line.trim()).map((line) => splitLine(line).map((cell) => cell.trim()));
       if (!rows.length) return [];
       const headers = rows[0].map(normalizeHeader);
-      const hasHeader = headers.some((header) => /timetype|^type$|engcode|engagement|project|activity|loc1|loc2|description|desc|thu|fri|mon|tue|wed|sat|sun|transactiondate|chargehours|weekend/.test(header));
+      const hasHeader = isHeader(headers) && !looksLikeFullTemplateRow(rows[0]) && !projectCodeFrom(rows[0][0]);
       const dataRows = hasHeader ? rows.slice(1) : rows;
       const findCol = (patterns) => headers.findIndex((header) => patterns.some((pattern) => pattern.test(header)));
       const noHeaderFullTemplate = !hasHeader && dataRows.some(looksLikeFullTemplateRow);
@@ -401,7 +429,7 @@ void((() => {
         amendStatus: -1,
       };
       const dayCols = hasHeader ? headers.map((header, index) => ({
-        day: dayFromText(header),
+        day: dayFromText(rows[0][index]),
         index
       })).filter((item) => item.day) : dayFields.map((day, index) => ({
         day,
@@ -420,14 +448,14 @@ void((() => {
           description: row[col.description] || "",
           loc1: normalizeLoc1(row[col.loc1] || defaults.loc1),
           loc2: row[col.loc2] || defaults.loc2,
-          weekEnd: isoDate(row[col.weekEnd]),
+          weekEnd: readCycle(row[col.weekEnd], index + 2),
           hoursByDay: Object.fromEntries(dayFields.map((day) => [day, 0])),
         };
         dayCols.forEach(({
           day,
           index: dayIndex
         }) => {
-          entry.hoursByDay[day] = parseNumber(row[dayIndex]);
+          entry.hoursByDay[day] = sheetHours(row[dayIndex], index + (hasHeader ? 2 : 1), day);
         });
         return entry;
       }).filter((entry) => entry.engCode || Object.values(entry.hoursByDay).some(Boolean));
@@ -477,7 +505,8 @@ void((() => {
         const vm = findTimesheetVm();
         const header = vm.$data.timesheetHeader;
         const headerText = String(typeof header === "string" ? header : (header && header.timesheetHeader) || "").trim();
-        const weekEnd = isoDate(headerText) || isoDate(vm.$data.currentWeekEnd) || isoDate(vm.$data.weekEnd);
+        const selected = vm.$data.weekPage?.total?.find?.((w) => w?.id != null && String(w.id) === String(vm.$data.timesheetId));
+        const weekEnd = isoDate(headerText) || isoDate(vm.$data.currentWeekEnd) || isoDate(vm.$data.weekEnd) || isoDate(selected?.weekEnd || selected?.weekEndStr);
         return { weekEnd, label: headerText || weekEnd || "当前周" };
       } catch {
         return { weekEnd: "", label: "当前周" };
@@ -529,14 +558,25 @@ void((() => {
         loc1: headerIndex(headers, [/^loc1$/, /^country$/, /^countrycode$/]),
         loc2: headerIndex(headers, [/^loc2$/, /^city$/, /^worklocation$/, /^worklocationcode$/, /^office$/]),
       };
-      if (col.date < 0 || col.hours < 0 || col.engCode < 0) return [];
+      if (looksLikeFullTemplateRow(rows[0]) || projectCodeFrom(rows[0][0])) return [];
+      if (col.date < 0 && (col.hours < 0 || headers.some((name) => /^(sat|sun|mon|tue|wed|thu|fri)/.test(name)))) return [];
+      if (col.date < 0 || col.hours < 0 || col.engCode < 0) {
+        throw new Error("修订表缺列，请包含 EngCode、TransactionDate 和 ChargeHours。");
+      }
       const defaults = modelDefaults();
       const entries = [];
       rows.slice(1).forEach((row, index) => {
-        const date = isoDate(row[col.date]);
+        if (!row.some(Boolean)) return;
+        const rowNo = index + 2;
+        const date = sheetDate(row[col.date], rowNo, "交易日期");
+        const cycle = readCycle(row[col.weekEnd], rowNo);
+        if (cycle && cycle !== weekEndOf(date)) {
+          throw new Error(`第 ${rowNo} 行交易日期 ${date} 与周结束日期 ${cycle} 不一致，请核对所属周。`);
+        }
         const engCode = projectCodeFrom(row[col.engCode]) || row[col.engCode] || "";
-        let hours = parseNumber(row[col.hours]);
-        if (!date || !engCode || !hours) return;
+        if (!engCode) throw new Error(`第 ${rowNo} 行缺少 EngCode，请先选择项目。`);
+        if (!row[col.hours]) throw new Error(`第 ${rowNo} 行没有工时，请补齐或删除该行。`);
+        let hours = sheetHours(row[col.hours], rowNo, "", true);
         const amend = String(row[col.amend] || "");
         if (/transfer\s*out/i.test(amend)) hours = -Math.abs(hours);
         else if (/transfer\s*in/i.test(amend)) hours = Math.abs(hours);
@@ -550,27 +590,80 @@ void((() => {
           description: row[col.description] || "",
           loc1: normalizeLoc1(row[col.loc1] || defaults.loc1),
           loc2: row[col.loc2] || defaults.loc2,
-          weekEnd: isoDate(row[col.weekEnd]) || weekEndOf(date),
+          weekEnd: cycle || weekEndOf(date),
           date,
           hours,
+          transferIn: /transfer\s*in/i.test(amend),
         });
       });
       return entries;
     }
 
-    function planKey(item) {
-      return [item.timeType, item.type, String(item.engCode || "").trim(), String(item.activity || "").trim(), String(item.description || "").trim(), ].join("|");
-    }
-
     function normDesc(value) {
-      return String(value == null ? "" : value).normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+      return String(value ?? "").normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\s+/g, " ").trim();
     }
 
-    function pushUndoSnapshot(table) {
-      if (!Array.isArray(table)) return;
-      state.undoStack.push(table.map((row) => ({ ...row })));
-      if (state.undoStack.length > 20) state.undoStack.shift();
-      state.backup = state.undoStack[state.undoStack.length - 1];
+    // These are accounting dimensions, not optional tie-breakers.
+    function rowFields(item) {
+      return [
+        String(item.timeType || "").trim().padStart(2, "0"), item.type ? normalizeType(item.type) : "", String(item.engCode || "").trim(),
+        normalizeActivity(item.activity), normalizeLoc1(item.loc1), String(item.loc2 || "").trim().toUpperCase(),
+      ];
+    }
+
+    function planKey(item) {
+      return JSON.stringify([...rowFields(item), normDesc(item.description)]);
+    }
+
+    function dailyValues(item) {
+      const cells = item.netByDay || item.dayDeltas || item.hoursByDay || item;
+      return dayFields.map((day) => round1(parseNumber(cells[day])));
+    }
+
+    function rowSignature(row) {
+      return JSON.stringify([planKey(row), dailyValues(row)]);
+    }
+
+    // The server can re-order rows and omit blank input rows. Keep multiplicity.
+    function pageTableSignature(rows) {
+      return JSON.stringify(rows.filter((row) => !isBlankRow(row)).map(rowSignature).sort());
+    }
+
+    function targetOf(item) {
+      return { ...item, ...item.override };
+    }
+
+    function originalOf(item) {
+      return { ...item, description: item.originalDescription ?? (item.descriptionFrom || item.description) };
+    }
+
+    function planWeekSig(week, sourceOnly = false) {
+      const detail = (week.items || week.entries || []).map((item) => {
+        const source = [planKey(originalOf(item)), dailyValues(item)];
+        if (!sourceOnly) source.push(planKey(targetOf(item)), item.match || null, [...(item.creditDays || [])].sort());
+        return JSON.stringify(source);
+      });
+      return JSON.stringify([week.weekEnd, week.mode, detail.sort()]);
+    }
+
+    function weekKey(vm = findTimesheetVm()) {
+      return JSON.stringify([String(vm.$data.timesheetId ?? ""), pageWeekInfo().weekEnd]);
+    }
+
+    function totalOfRows(rows) {
+      return round1(rows.reduce((sum, row) => sum + dailyValues(row).reduce((a, b) => a + b, 0), 0));
+    }
+
+    function readSession(key, fallback = null) {
+      try { return JSON.parse(sessionStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+    }
+
+    function writeSession(key, value) {
+      try {
+        if (value == null) sessionStorage.removeItem(key);
+        else sessionStorage.setItem(key, JSON.stringify(value));
+        return true;
+      } catch { return false; }
     }
 
     function round1(value) {
@@ -594,18 +687,21 @@ void((() => {
               engCode: item.engCode,
               activity: item.activity,
               description: rawDescription,
+              originalDescription: rawDescription,
               descriptionFrom: "",
               loc1: item.loc1,
               loc2: item.loc2,
               weekEnd: item.weekEnd,
               netByDay: Object.fromEntries(dayFields.map((day) => [day, 0])),
               sources: [],
+              creditDays: [],
             });
           }
           const entry = group.get(key);
           const day = dayByIndex[new Date(`${item.date}T12:00:00`).getDay()];
           entry.netByDay[day] = round1((entry.netByDay[day] || 0) + item.hours);
           entry.sources.push(item.sourceIndex);
+          if (item.transferIn) entry.creditDays.push(day);
         });
         const weeks = [...weekMap.entries()].map(([weekEnd, group]) => {
           const items = [...group.values()].map((item) => {
@@ -636,20 +732,21 @@ void((() => {
           };
         }).filter((week) => week.items.length);
         weeks.sort((a, b) => String(a.weekEnd).localeCompare(String(b.weekEnd)));
-        if (!weeks.length) throw new Error("识别到日期和小时列，但每一项按天相加都是 0，没有需要写入的工时。");
+        if (!weeks.length) return { mode: "empty", weeks: [], count: dated.length };
         return {
           mode: "target",
           weeks
         };
       }
       const entries = parseExcel(text);
-      if (!entries.length) throw new Error("No Excel rows parsed.");
+      if (!entries.length) throw new Error("未找到工时记录，请粘贴包含项目、活动和工时的 Excel 区域。");
       const hasWeek = entries.some((entry) => entry.weekEnd);
       if (!hasWeek) return {
         mode: "legacy",
         weeks: [],
         entries
       };
+      if (entries.some((entry) => !entry.weekEnd)) throw new Error("部分记录缺少周结束日期，请补齐后再应用。");
       const weekMap = new Map();
       entries.forEach((entry) => {
         if (!weekMap.has(entry.weekEnd)) weekMap.set(entry.weekEnd, []);
@@ -669,101 +766,100 @@ void((() => {
       };
     }
 
-    function weekTsv(entries) {
-      const header = ["Time Type", "Type", "EngCode", "Activity", "Description", "Loc1", "Loc2", ...dayFields.map((day) => day.slice(0, 3)), ].join("\t");
-      const lines = entries.map((entry) => [entry.timeType, entry.type, entry.engCode, entry.activity, entry.description || "", entry.loc1, entry.loc2, ...dayFields.map((day) => {
-        const value = entry.hoursByDay ? entry.hoursByDay[day] : entry.dayDeltas ? Math.max(0, entry.dayDeltas[day] || 0) : 0;
-        return value ? String(value) : "";
-      }), ].join("\t"));
-      return [header, ...lines].join("\n");
+
+    function capturePage(vm = findTimesheetVm()) {
+      const rows = vm.$data.tableData;
+      if (!Array.isArray(rows)) throw new Error("TIM 表格还没准备好，请稍后重试。");
+      return {
+        vm, rows, key: weekKey(vm), week: pageWeekInfo().weekEnd,
+        refs: rows.slice(), values: rows.map(rowSignature),
+      };
     }
 
-    function findRowForPlan(rows, item) {
-      const eng = String(item.engCode || "").trim();
-      const act = String(item.activity || "").trim();
-      const desc = String(item.description || "").trim();
-      let candidates = rows.filter((row) => row && !isBlankRow(row) && String(row.engCode || "").trim() === eng && String(row.activity || "").trim() === act);
-      if (!candidates.length) return { row: null, ambiguous: false };
-      const sameType = candidates.filter((row) => String(row.timeType || "") === String(item.timeType || ""));
-      if (sameType.length) candidates = sameType;
-      if (desc) {
-        const exact = candidates.filter((row) => String(row.description || "").trim() === desc);
-        if (exact.length === 1) return { row: exact[0], ambiguous: false };
-        if (exact.length > 1) return { row: exact[0], ambiguous: true };
+    function assertSamePage(snapshot) {
+      const vm = findTimesheetVm();
+      const table = vm.$data.tableData;
+      if (vm !== snapshot.vm || weekKey(vm) !== snapshot.key || table !== snapshot.rows ||
+          table.length !== snapshot.refs.length ||
+          table.some((row, index) => row !== snapshot.refs[index] || rowSignature(row) !== snapshot.values[index])) {
+        throw new Error("核对期间 TIM 周次或表格已变化，请重新预览。本次未写入。");
       }
-      if (candidates.length === 1) return { row: candidates[0], ambiguous: false };
-      return { row: candidates[0], ambiguous: true };
     }
 
-    function pairDescRow(rows, item) {
-      const eng = String(item.engCode || "").trim();
-      const act = String(item.activity || "").trim();
-      const target = normDesc(item.description);
-      let pool = rows.filter((row) => row && !isBlankRow(row) && String(row.engCode || "").trim() === eng && String(row.activity || "").trim() === act);
-      if (!pool.length) return { row: null, ambiguous: false };
-      const sameType = pool.filter((row) => String(row.timeType || "") === String(item.timeType || ""));
-      if (sameType.length) pool = sameType;
-      const from = normDesc(item.descriptionFrom);
-      if (from) {
-        const hits = pool.filter((row) => normDesc(row.description) === from);
-        if (hits.length === 1) return { row: hits[0], ambiguous: false };
-        if (hits.length > 1) return { row: hits[0], ambiguous: true };
-      }
-      if (target) {
-        const exact = pool.filter((row) => normDesc(row.description) === target);
-        if (exact.length === 1) return { row: exact[0], ambiguous: false, already: true };
-        if (exact.length > 1) return { row: exact[0], ambiguous: true, already: true };
-      }
-      if (pool.length === 1) return { row: pool[0], ambiguous: false };
-      return { row: pool[0], ambiguous: true };
+    function recalcRow(row) {
+      row.rowTotal = totalOfRows([row]).toFixed(1);
+      row.total = null;
+      return row;
     }
 
-    function rememberWeekSnapshot(rows) {
+    function setTable(vm, rows) {
+      if (vm.$set) vm.$set(vm.$data, "tableData", rows);
+      else vm.$data.tableData = rows;
+    }
+
+    // No live row, summary or undo entry changes until all asynchronous work has passed.
+    function commitTable(snapshot, draft, options = {}) {
+      assertSamePage(snapshot);
+      const { vm, rows, key, week } = snapshot;
+      const next = draft.map((row, index) => ({ ...row, $index: index }));
+      const expected = pageTableSignature(next);
+      const previous = rows.map((row) => ({ ...row }));
       try {
-        if (!Array.isArray(rows)) return;
-        const page = pageWeekInfo();
-        const key = page && page.weekEnd ? page.weekEnd : "unknown";
-        if (!state.weekSnapshots.has(key)) state.weekSnapshots.set(key, rows.map((row) => ({ ...row })));
-      } catch {}
+        setTable(vm, next);
+        if (options.keepBlank && !next.some(isBlankRow)) vm.addRow?.();
+        if (pageTableSignature(vm.$data.tableData) !== expected) {
+          throw new Error("TIM 未保留预期的项目或工时。");
+        }
+        refreshSummary();
+      } catch (err) {
+        setTable(vm, rows);
+        try { refreshSummary(); } catch {}
+        throw new Error(`应用失败，已恢复原表。${err.message || err}`);
+      }
+      if (options.remember !== false) {
+        if (!state.weekSnapshots.has(key)) state.weekSnapshots.set(key, { week, rows: previous });
+        state.undoStack.push({ key, rows: previous, after: expected });
+        if (state.undoStack.length > 20) state.undoStack.shift();
+      }
+      return { before: previous.length, after: next.length, expected };
     }
 
-    function pageTableSignature(rows) {
-      return (Array.isArray(rows) ? rows : []).map((row) => [row.timeType, row.type, row.engCode, row.activity, row.description].map((value) => String(value == null ? "" : value).trim()).join("|") + "|" + dayFields.map((day) => parseNumber(row[day]).toFixed(1)).join(",")).join(";");
+    function undo() {
+      const snapshot = capturePage();
+      const index = state.undoStack.map((entry) => entry.key).lastIndexOf(snapshot.key);
+      if (index < 0) throw new Error("本周还没有可撤销的修改。");
+      const { rows, after } = state.undoStack[index];
+      if (pageTableSignature(snapshot.rows) !== after) {
+        throw new Error("应用后本周明细又有变化，撤销可能覆盖其他修改。请先核对本周全部行。");
+      }
+      commitTable(snapshot, rows, { remember: false });
+      state.undoStack.splice(index, 1);
+      return { restored: rows.length };
     }
 
     function forceResetWeek() {
-      const vm = findTimesheetVm();
-      const page = pageWeekInfo();
-      const snapshot = state.weekSnapshots.get(page.weekEnd);
-      const others = [...state.weekSnapshots.keys()].filter((key) => key !== page.weekEnd);
-      if (!snapshot) {
-        return {
-          noSnapshot: true,
-          week: page.weekEnd,
-          others,
-        };
+      const snapshot = capturePage();
+      const { key, week } = snapshot;
+      const first = state.weekSnapshots.get(key);
+      const others = [...state.weekSnapshots].filter(([id]) => id !== key).map(([, entry]) => entry.week);
+      if (!first) return { noSnapshot: true, week, others };
+      const noop = pageTableSignature(snapshot.rows) === pageTableSignature(first.rows);
+      if (!noop) commitTable(snapshot, first.rows, { remember: false });
+      state.undoStack = state.undoStack.filter((entry) => entry.key !== key);
+      return { week, noop, rows: first.rows.length, others };
+    }
+
+    function appendRows(rows, snapshot = capturePage(), reuseBlanks = false) {
+      const draft = snapshot.rows.slice();
+      let reused = 0;
+      if (reuseBlanks) {
+        for (let i = 0; i < draft.length && reused < rows.length; i += 1) {
+          if (isBlankRow(draft[i])) draft[i] = { ...draft[i], ...rows[reused++] };
+        }
       }
-      const table = Array.isArray(vm.$data.tableData) ? vm.$data.tableData : [];
-      if (pageTableSignature(table) === pageTableSignature(snapshot)) {
-        return {
-          noop: true,
-          week: page.weekEnd,
-          rows: snapshot.length,
-          others,
-        };
-      }
-      const restored = snapshot.map((row) => ({ ...row }));
-      if (vm.$set) vm.$set(vm.$data, "tableData", restored);
-      else vm.$data.tableData = restored;
-      state.backup = null;
-      state.undoStack = [];
-      state.addedCount = 0;
-      refreshSummary();
-      return {
-        week: page.weekEnd,
-        rows: restored.length,
-        others,
-      };
+      draft.push(...rows.slice(reused));
+      const result = commitTable(snapshot, draft);
+      return { ...result, added: rows.length, reused, appended: rows.length - reused };
     }
 
     function parseEngCodeList(text) {
@@ -909,330 +1005,285 @@ void((() => {
       };
     }
 
-    async function previewOrApplyPlan(plan, week, options, status) {
-      const preflight = Boolean(options && options.preflight);
-      const vm = findTimesheetVm();
-      const page = pageWeekInfo();
-      if (!week.weekEnd) week.weekEnd = page.weekEnd;
-      if (!preflight && week.weekEnd !== page.weekEnd) {
-        throw new Error(`当前页面是 ${weekLabel(page.weekEnd)}，这组数据属于 ${weekLabel(week.weekEnd)}。请先在 TIM 打开对应周，再点应用。`);
+
+    // A receipt belongs to one TIM sheet in one tab. A negative leg is relative to
+    // its original balance. Verification must compare the confirmed result, never
+    // replay that leg on a value read back from TIM.
+    function receiptList(id, week) {
+      const key = `bomCopilot.v1.5.receipts:${id}:${week}`;
+      if (!state.receipts.has(key)) {
+        const list = readSession(key);
+        state.receipts.set(key, Array.isArray(list) ? list : []);
       }
-      const table = preflight && Array.isArray(options.table) ? options.table : vm.$data.tableData;
-      if (!Array.isArray(table)) throw new Error("当前页面没有可编辑的表格。");
-      const changes = [];
-      const ambiguous = [];
-      const shortfalls = [];
-      const misses = [];
-      const newEntries = [];
-      const descChanges = [];
-      const descConflicts = [];
-      if (week.mode === "delta" || week.mode === "target") {
-        const descTouched = new Map();
-        week.items.forEach((item) => {
-          const netByDay = item.netByDay || item.dayDeltas || {};
-          const base = {
-            timeType: item.timeType,
-            type: item.type,
-            engCode: item.engCode,
-            activity: item.activity,
-            description: item.description,
-          };
-          const desired = Object.assign({}, base, item.override || {});
-          const structuralChanged = ["timeType", "type", "engCode", "activity"].some((field) => String(desired[field] == null ? "" : desired[field]).trim() !== String(base[field] == null ? "" : base[field]).trim());
-          const dayNets = dayFields.map((day) => [day, round1(netByDay[day] || 0)]).filter(([, net]) => Math.abs(net) >= 0.05);
-          if (!dayNets.length) return;
-          const positives = dayFields.filter((day) => (netByDay[day] || 0) > 0.049);
-          if (structuralChanged) {
-            const foundOld = findRowForPlan(table, base);
-            if (foundOld.row && foundOld.ambiguous) ambiguous.push(item);
-            const foundNew = findRowForPlan(table, desired);
-            if (foundNew.row && foundNew.row !== foundOld.row && foundNew.ambiguous) ambiguous.push(item);
-            dayNets.forEach(([day, net]) => {
-              if (foundOld.row) {
-                const from = parseNumber(foundOld.row[day]);
-                const raw = round1(from - Math.abs(net));
-                let to = raw;
-                if (raw < 0) {
-                  shortfalls.push({
-                    item,
-                    day,
-                    from,
-                    delta: -Math.abs(net)
-                  });
-                  to = 0;
-                }
-                if (Math.abs(to - from) >= 0.05) {
-                  changes.push({
-                    row: foundOld.row,
-                    day,
-                    from,
-                    to,
-                    engCode: base.engCode,
-                    activity: base.activity,
-                    move: "out"
-                  });
-                }
-              }
-              if (net > 0.049 && foundNew.row && foundNew.row !== foundOld.row) {
-                const from = parseNumber(foundNew.row[day]);
-                const to = round1(net);
-                if (Math.abs(to - from) >= 0.05) {
-                  changes.push({
-                    row: foundNew.row,
-                    day,
-                    from,
-                    to,
-                    engCode: desired.engCode,
-                    activity: desired.activity,
-                    move: "in"
-                  });
-                }
-              }
-            });
-            if (!foundNew.row && positives.length) {
-              newEntries.push({
-                timeType: desired.timeType,
-                type: desired.type,
-                engCode: desired.engCode,
-                activity: desired.activity,
-                description: desired.description,
-                loc1: item.loc1,
-                loc2: item.loc2,
-                hoursByDay: Object.fromEntries(dayFields.map((day) => [day, Math.max(0, netByDay[day] || 0)])),
-              });
-            }
-            if (!foundOld.row && !foundNew.row && !positives.length) misses.push(item);
-            return;
-          }
-          const pair = pairDescRow(table, Object.assign({}, item, {
-            description: desired.description
-          }));
-          const row = pair.row;
-          if (row && pair.ambiguous) ambiguous.push(item);
-          if (row) {
-            const targetDesc = String(desired.description == null ? "" : desired.description).trim();
-            const currentDesc = String(row.description == null ? "" : row.description);
-            if (normDesc(currentDesc) !== normDesc(targetDesc)) {
-              const claimed = descTouched.get(row);
-              if (claimed === undefined) {
-                if (!pair.ambiguous) {
-                  descTouched.set(row, targetDesc);
-                  descChanges.push({
-                    row,
-                    from: currentDesc,
-                    to: String(desired.description == null ? "" : desired.description),
-                    engCode: desired.engCode,
-                    activity: desired.activity
-                  });
-                }
-              } else if (normDesc(claimed) !== normDesc(targetDesc)) {
-                descConflicts.push(item);
-              }
-            }
-          }
-          if (!row) {
-            if (positives.length) {
-              newEntries.push({
-                timeType: desired.timeType,
-                type: desired.type,
-                engCode: desired.engCode,
-                activity: desired.activity,
-                description: desired.description,
-                loc1: item.loc1,
-                loc2: item.loc2,
-                hoursByDay: Object.fromEntries(dayFields.map((day) => [day, Math.max(0, netByDay[day] || 0)])),
-              });
-            } else {
-              misses.push(item);
-            }
-            return;
-          }
-          dayNets.forEach(([day, net]) => {
-            const from = parseNumber(row[day]);
-            if (Math.abs(from - net) < 0.05) return;
-            let to;
-            if (net > 0) {
-              to = round1(net);
-            } else {
-              const raw = round1(from + net);
-              to = raw;
-              if (raw < 0) {
-                shortfalls.push({
-                  item,
-                  day,
-                  from,
-                  delta: net
-                });
-                to = 0;
-              }
-            }
-            if (Math.abs(to - from) < 0.05) return;
-            changes.push({
-              row,
-              day,
-              from,
-              to,
-              engCode: desired.engCode,
-              activity: desired.activity
-            });
-          });
-        });
-      } else {
-        week.entries.forEach((entry) => {
-          const found = findRowForPlan(table, entry);
-          if (!found.row) {
-            if (dayFields.some((day) => parseNumber(entry.hoursByDay[day]) > 0)) newEntries.push(entry);
-            return;
-          }
-          if (found.ambiguous) ambiguous.push(entry);
-          dayFields.forEach((day) => {
-            const from = parseNumber(found.row[day]);
-            const to = parseNumber(entry.hoursByDay[day]);
-            if (from === to) return;
-            changes.push({
-              row: found.row,
-              day,
-              from,
-              to,
-              engCode: entry.engCode,
-              activity: entry.activity
-            });
-          });
-        });
-      }
-      if (!changes.length && !newEntries.length && !descChanges.length) {
-        return {
-          noop: true,
-          preflight,
-          week,
-          changes,
-          newEntries,
-          descChanges,
-          descConflicts,
-          ambiguous,
-          shortfalls,
-          misses,
-        };
-      }
-      const beforeTotal = round1(table.reduce((sum, row) => sum + (isBlankRow(row) ? 0 : dayFields.reduce((acc, day) => acc + parseNumber(row[day]), 0)), 0));
-      const expectedTotal = round1(beforeTotal + changes.reduce((sum, change) => sum + (change.to - change.from), 0) + newEntries.reduce((sum, entry) => sum + totalHours(entry), 0));
-      const rowDelta = new Map();
-      changes.forEach((change) => {
-        rowDelta.set(change.row, round1((rowDelta.get(change.row) || 0) + (change.to - change.from)));
+      return { key, list: state.receipts.get(key) };
+    }
+
+    function rememberReceipt(id, week, before, after, debits) {
+      const { key, list } = receiptList(id, week.weekEnd);
+      const sig = planWeekSig(week);
+      const entries = [{ sig, source: planWeekSig(week, true), before, after, debits },
+        ...list.filter((entry) => entry.sig !== sig)].slice(0, 12);
+      state.receipts.set(key, entries);
+      writeSession(key, entries);
+    }
+
+    function rowCandidates(table, item, role) {
+      const wanted = JSON.stringify(rowFields(item));
+      const pool = [];
+      table.forEach((row, index) => {
+        if (isBlankRow(row) || JSON.stringify(rowFields(row)) !== wanted) return;
+        const key = JSON.stringify([row.id ?? row.timesheetItemId ?? null, rowSignature(row)]);
+        pool.push({ row, index, key });
       });
-      let clearRows = 0;
-      rowDelta.forEach((delta, row) => {
-        const current = dayFields.reduce((sum, day) => sum + parseNumber(row[day]), 0);
-        if (current > 0.049 && round1(current + delta) < 0.05) clearRows += 1;
-      });
-      if (preflight) {
-        return {
-          preflight: true,
-          week,
-          changes,
-          newEntries,
-          descChanges,
-          descConflicts,
-          ambiguous,
-          shortfalls,
-          misses,
-          clearRows,
-        };
+      const seen = new Map();
+      for (const candidate of pool) {
+        const n = seen.get(candidate.key) || 0;
+        seen.set(candidate.key, n + 1);
+        candidate.key = JSON.stringify([candidate.key, n]);
       }
-      const signature = JSON.stringify({
-        week: week.weekEnd,
-        mode: week.mode,
-        changes: changes.map((change) => [change.engCode, change.activity, change.day, change.from, change.to]),
-        desc: descChanges.map((change) => [change.engCode, change.activity, change.from, change.to]),
-        added: newEntries.length,
-      });      if (!options.confirm || options.confirm !== signature) {
-        return {
-          needConfirm: true,
-          signature,
-          week,
-          changes,
-          newEntries,
-          descChanges,
-          descConflicts,
-          ambiguous,
-          shortfalls,
-          misses,
-          clearRows,
-        };
+      const chosen = item.match?.[role];
+      if (chosen === "new") return { row: null };
+      if (chosen) {
+        const hit = pool.find((option) => option.key === chosen);
+        return hit || { ambiguous: true, candidates: pool, expired: true };
       }
-      rememberWeekSnapshot(table);
-      pushUndoSnapshot(table);
-      state.addedCount = newEntries.length;
-      descChanges.forEach((change) => {
-        if (vm.$set) vm.$set(change.row, "description", change.to);
-        else change.row.description = change.to;
-      });
-      changes.forEach((change) => {
-        change.row[change.day] = change.to ? String(change.to.toFixed(1)) : "";
-        change.row.total = null;
-        change.row.rowTotal = dayFields.reduce((sum, day) => sum + parseNumber(change.row[day]), 0).toFixed(1);
-      });
-      const touchedRows = new Set(changes.map((change) => change.row));
-      const clearedRows = [];
-      for (let index = table.length - 1; index >= 0; index -= 1) {
-        const row = table[index];
-        if (!touchedRows.has(row)) continue;
-        const total = dayFields.reduce((sum, day) => sum + parseNumber(row[day]), 0);
-        if (total >= 0.05) continue;
-        clearedRows.push({
-          engCode: String(row.engCode || ""),
-          activity: String(row.activity || "")
-        });
-        table.splice(index, 1);
+      if (!pool.length) return { row: null };
+      const labels = role === "direct"
+        ? [originalOf(item).description, targetOf(item).description] : [item.description];
+      for (const label of new Set(labels.map(normDesc))) {
+        const exact = pool.filter(({ row }) => normDesc(row.description) === label);
+        if (exact.length === 1) return exact[0];
+        if (exact.length > 1) return { ambiguous: true, candidates: exact };
       }
-      if (clearedRows.length) {
-        table.forEach((row, index) => {
-          row.$index = index;
-        });
-        if (!table.some(isBlankRow)) {
-          try {
-            vm.addRow?.();
-          } catch {}
+      // A different description can be a different job. Do not edit the only
+      // remaining row just because the requested job was transferred away.
+      if (pool.length === 1 && !normDesc(item.description) && role === "direct") return pool[0];
+      return { ambiguous: true, candidates: pool };
+    }
+
+    function planWeekChanges(week, table, id) {
+      const before = pageTableSignature(table);
+      const beforeTotal = totalOfRows(table);
+      const result = {
+        week, before, beforeTotal, expectedTotal: beforeTotal, expected: before, projected: table,
+        changes: [], descChanges: [], newEntries: [], targets: [], clearedRows: [], clearRows: 0,
+        ambiguous: [], descConflicts: [], shortfalls: [], misses: [], conflicts: [], skipped: [],
+        debits: false, blocked: false, noop: false,
+      };
+      const entries = week.items || week.entries || [];
+      const sig = planWeekSig(week);
+      const receipts = receiptList(id, week.weekEnd).list;
+      const applied = receipts.find((entry) => entry.sig === sig);
+      if (applied && before === applied.after) {
+        return { ...result, noop: true, alreadyApplied: true, skipped: entries.filter((item) => item.match?.skip) };
+      }
+      const source = planWeekSig(week, true);
+      const oldDebit = receipts.find((entry) => entry.debits && entry.source === source);
+      if (oldDebit && before !== oldDebit.before) {
+        return { ...result, blocked: true, error: "这批转出已应用过，当前明细与原表不同。为防止重复扣减，请核对 TIM 或先撤销上次修改。" };
+      }
+
+      // In a new tab the original balance may be unknown. If the incoming
+      // amount is already present, the outgoing leg may also be reflected in
+      // TIM. Require a source decision instead of silently deducting it again.
+      const existingCredits = new Set();
+      if (!oldDebit) {
+        for (const item of entries) {
+          if (item.match?.skip || !item.creditDays?.length) continue;
+          const matched = rowCandidates(table, targetOf(item), "direct");
+          if (!matched.row) continue;
+          for (const day of item.creditDays) {
+            const amount = item.netByDay[day];
+            if (amount > 0 && parseNumber(matched.row[day]) === amount) existingCredits.add(amount);
+          }
         }
       }
-      let builtRows = [];
-      if (newEntries.length) {
-        const validated = await validateAndBuild(weekTsv(newEntries), status);
-        builtRows = validated.rows;
-        builtRows.forEach((row) => table.push(row));
-        table.forEach((row, index) => {
-          row.$index = index;
-        });
+
+      const edits = new Map();
+      const additions = new Map();
+      const editFor = (row) => {
+        if (!edits.has(row)) edits.set(row, { absolute: new Map(), delta: new Map(), descriptions: new Set() });
+        return edits.get(row);
+      };
+      const conflict = (index, role, match, allowNew) => {
+        const item = entries[index];
+        result.ambiguous.push(item);
+        result.conflicts.push({ index, item, role, allowNew, candidates: match.candidates, expired: match.expired });
+      };
+      const changeBy = (row, day, amount) => {
+        const { delta } = editFor(row);
+        delta.set(day, round1((delta.get(day) || 0) + amount));
+        if (amount < 0) result.debits = true;
+      };
+      const setHours = (row, day, amount, item) => {
+        const { absolute } = editFor(row);
+        if (absolute.has(day) && absolute.get(day) !== amount) result.descConflicts.push(item);
+        else absolute.set(day, amount);
+      };
+      const addEntry = (target, cells) => {
+        const key = planKey(target);
+        if (!additions.has(key)) {
+          additions.set(key, {
+            timeType: target.timeType, type: target.type, engCode: target.engCode,
+            activity: target.activity, description: target.description || "",
+            loc1: target.loc1, loc2: target.loc2, sourceIndex: target.sources?.[0] || target.sourceIndex,
+            hoursByDay: Object.fromEntries(dayFields.map((day) => [day, 0])),
+          });
+        }
+        const { hoursByDay } = additions.get(key);
+        for (const [day, value] of cells) {
+          if (value <= 0) continue;
+          hoursByDay[day] = round1(hoursByDay[day] + value);
+        }
+      };
+
+      entries.forEach((item, index) => {
+        if (item.match?.skip) { result.skipped.push(item); return; }
+        const absolute = week.mode === "absolute";
+        const base = originalOf(item);
+        const target = targetOf(item);
+        const values = dailyValues(item);
+        const cells = dayFields.map((day, n) => [day, values[n]]).filter(([, n]) => absolute || n !== 0);
+        const positive = cells.filter(([, n]) => n > 0);
+        const move = JSON.stringify(rowFields(base)) !== JSON.stringify(rowFields(target));
+        if (!cells.length) return;
+
+        if (move) {
+          const old = rowCandidates(table, base, "source");
+          const dest = positive.length ? rowCandidates(table, target, "target") : { row: null };
+          if (old.ambiguous) conflict(index, "source", old, false);
+          if (dest.ambiguous) conflict(index, "target", dest, true);
+          if (old.ambiguous || dest.ambiguous) return;
+          if (old.row && old.row === dest.row) {
+            result.error = "转出行和转入行相同，请重新选择目标。";
+            return;
+          }
+          if (!old.row && dest.row && positive.some(([day, value]) => parseNumber(dest.row[day]) > 0 && parseNumber(dest.row[day]) !== value)) {
+            result.error = "未找到原行，目标行已有不同工时，已停止覆盖。请核对本周已有明细。";
+            return;
+          }
+          for (const [day, net] of cells) {
+            if (old.row) changeBy(old.row, day, -Math.abs(net));
+            if (net <= 0 || !dest.row) continue;
+            if (old.row) changeBy(dest.row, day, net);
+            else setHours(dest.row, day, net, item);
+          }
+          if (!dest.row && positive.length) addEntry(target, positive);
+          if (!old.row && !positive.length) result.misses.push(item);
+          return;
+        }
+
+        const match = rowCandidates(table, item, "direct");
+        if (match.ambiguous) { conflict(index, "direct", match, !!positive.length); return; }
+        if (!match.row) {
+          if (positive.length) addEntry(target, positive);
+          else result.misses.push(item);
+          return;
+        }
+        if (!item.match?.direct && cells.some(([day, n]) => n < 0 && parseNumber(match.row[day]) >= -n && existingCredits.has(-n))) {
+          conflict(index, "direct", { candidates: [match] }, false);
+          result.conflicts.at(-1).confirmDebit = true;
+          return;
+        }
+        const row = match.row;
+        if ((!absolute && (positive.length || item.descriptionFrom)) || item.override?.description != null) {
+          editFor(row).descriptions.add(String(target.description ?? "").trim());
+        }
+        for (const [day, net] of cells) {
+          if (net < 0) changeBy(row, day, net);
+          else setHours(row, day, net, item);
+        }
+      });
+
+      const projected = [];
+      for (const row of table) {
+        const edit = edits.get(row);
+        if (!edit) { projected.push(row); continue; }
+        const next = { ...row };
+        const { absolute, delta, descriptions } = edit;
+        if (descriptions.size > 1) result.descConflicts.push(row);
+        if (descriptions.size === 1) {
+          const [to] = descriptions;
+          if (normDesc(row.description) !== normDesc(to)) {
+            result.descChanges.push({ row, from: row.description || "", to, engCode: row.engCode, activity: row.activity });
+            next.description = to;
+          }
+        }
+        let touched = false;
+        for (const day of dayFields) {
+          if (!absolute.has(day) && !delta.has(day)) continue;
+          if (absolute.has(day) && delta.has(day)) result.descConflicts.push(row);
+          const from = parseNumber(row[day]);
+          const to = round1((absolute.get(day) ?? from) + (delta.get(day) || 0));
+          if (to < 0) result.shortfalls.push({ row, day, from, delta: delta.get(day) });
+          if (to > 24) result.error = `${row.engCode} ${dayLabel(day)} 超过 24 小时，请核对输入。`;
+          if (to < 0 || Math.abs(from - to) < 0.05) continue;
+          next[day] = to ? to.toFixed(1) : "";
+          touched = true;
+          result.changes.push({ row, day, from, to, engCode: row.engCode, activity: row.activity });
+        }
+        if (touched && totalOfRows([next]) === 0) result.clearedRows.push(row);
+        else {
+          projected.push(touched ? recalcRow(next) : next);
+          if ((absolute.size || [...delta.values()].some((n) => n > 0)) && rowSignature(next) !== rowSignature(row)) {
+            result.targets.push(asEntry(next, projected.length - 1));
+          }
+        }
       }
-      vm.$nextTick?.(() => {});
-      refreshSummary();
+      result.newEntries = [...additions.values()];
+      result.clearRows = result.clearedRows.length;
+      result.projected = [...projected, ...result.newEntries];
+      result.expected = pageTableSignature(result.projected);
+      result.expectedTotal = totalOfRows(result.projected);
+      if (result.conflicts.some((c) => c.confirmDebit)) result.error = "已有相同小时数的转入记录。请确认原行仍需扣减，或跳过已处理的转出。";
+      else if (result.conflicts.length) result.error = `有 ${result.conflicts.length} 项无法确定对应行，请选择原行、明确新增或跳过。`;
+      else if (result.shortfalls.length) {
+        const { row, day, from, delta } = result.shortfalls[0];
+        result.error = `${row.engCode} ${dayLabel(day)} 只有 ${from} 小时，不能转出 ${-delta} 小时。请先核对原表。`;
+      } else if (result.descConflicts.length) result.error = "同一行有多个不同的目标值，请核对重复的项目和描述。";
+      result.blocked = !!result.error;
+      result.noop = !result.blocked && result.expected === before;
+      result.signature = JSON.stringify([String(id), sig, before, result.expected]);
+      return result;
+    }
+
+
+    async function previewOrApplyPlan(plan, week, options = {}, status) {
+      const preflight = !!options.preflight;
+      const vm = findTimesheetVm();
+      const page = pageWeekInfo();
+      if (!preflight && (!page.weekEnd || !week.weekEnd || week.weekEnd !== page.weekEnd)) {
+        throw new Error(`当前页面是 ${weekLabel(page.weekEnd)}，这组数据属于 ${weekLabel(week.weekEnd)}。请先在 TIM 打开对应周。`);
+      }
+      const snapshot = capturePage(vm);
+      const id = options.id ?? vm.$data.timesheetId ?? "";
+      const table = preflight && Array.isArray(options.table) ? options.table : snapshot.rows;
+      const diff = planWeekChanges(week, table, id);
+      if (preflight || diff.blocked || diff.noop) return { ...diff, preflight };
+      if (options.confirm !== diff.signature) return { ...diff, needConfirm: true };
+
+      const signature = planWeekSig(week);
+      const targets = [...diff.newEntries, ...diff.targets];
+      const built = targets.length
+        ? await validateAndBuild(targets, status)
+        : { rows: [], warnings: [] };
+      assertSamePage(snapshot);
+      if (signature !== planWeekSig(week) || (options.isCurrent && !options.isCurrent())) {
+        throw new Error("核对期间输入或选项已变化，原表未修改。请重新确认。");
+      }
+      const kept = diff.projected.slice(0, diff.projected.length - diff.newEntries.length);
+      const draft = [...kept, ...built.rows.slice(0, diff.newEntries.length)];
+      if (pageTableSignature(draft) !== diff.expected) {
+        throw new Error("目标行与预览不一致，原表未修改。请核对项目、类型、地点与小时。");
+      }
+      commitTable(snapshot, draft, { keepBlank: !!diff.clearRows });
+      rememberReceipt(id, week, diff.before, diff.expected, diff.debits);
       return {
-        applied: true,
-        changes: changes.length,
-        descChanged: descChanges.length,
-        descConflicts: descConflicts.length,
-        added: builtRows.length,
-        cleared: clearedRows.length,
-        clearedRows,
-        ambiguous: ambiguous.length,
-        shortfalls: shortfalls.length,
-        misses: misses.length,
-        week,
-        beforeTotal,
-        expectedTotal,
-        descChangeCells: descChanges.map((change) => ({
-          row: change.row,
-          to: change.to,
-          engCode: change.engCode,
-          activity: change.activity,
-        })),
-        changeCells: changes.map((change) => ({
-          row: change.row,
-          day: change.day,
-          to: change.to,
-          engCode: change.engCode,
-          activity: change.activity,
-        })),
+        ...diff, applied: true,
+        changes: diff.changes.length, descChanged: diff.descChanges.length,
+        descConflicts: 0, ambiguous: 0, shortfalls: 0,
+        added: diff.newEntries.length, cleared: diff.clearRows, misses: diff.misses.length,
+        warnings: built.warnings, changeCells: diff.changes, descChangeCells: diff.descChanges,
       };
     }
 
@@ -1296,6 +1347,7 @@ void((() => {
 
     async function loadMyEngLists(force) {
       if (!force && state.myEng.loadedAt && Date.now() - state.myEng.loadedAt < 300000) return state.myEng;
+      state.cache.engLists.clear();
       const result = {
         byCode: new Map(),
         loadedAt: 0,
@@ -1370,7 +1422,7 @@ void((() => {
     function descriptionMatcher() {
       const rule = pageDescriptionRule();
       if (!rule) return null;
-      if (typeof rule.test === "function") return rule;
+      if (typeof rule.test === "function") return rule.global || rule.sticky ? new RegExp(rule.source, rule.flags.replace(/[gy]/g, "")) : rule;
       try {
         const text = String(rule);
         const match = text.match(/^\/(.*)\/([a-z]*)$/);
@@ -1724,8 +1776,8 @@ void((() => {
       return dayFields.reduce((sum, day) => sum + parseNumber(entry.hoursByDay[day]), 0);
     }
     async function validateAndBuild(text, status) {
-      const entries = parseExcel(text);
-      if (!entries.length) throw new Error("No Excel rows parsed.");
+      const entries = Array.isArray(text) ? text : parseExcel(text);
+      if (!entries.length) throw new Error("请先粘贴 Excel 工时。");
       const errors = [];
       const warnings = [];
       const built = [];
@@ -1734,26 +1786,26 @@ void((() => {
       const needOtEvidence = featureFlag("ts:timesheet:otApprovalEvidence");
       const needOtNotes = featureFlag("ts:timeSheet:timesheetOtNotes");
       for (const [index, entry] of entries.entries()) {
-        if (status) status(`Validating row ${index + 1}/${entries.length}...`);
-        if (!["01", "02", "03"].includes(entry.timeType)) errors.push(`Row ${entry.sourceIndex}: invalid Time Type ${entry.timeType}`);
-        if (!["C", "P", "N"].includes(entry.type)) errors.push(`Row ${entry.sourceIndex}: invalid Type ${entry.type}`);
-        if (!entry.engCode) errors.push(`Row ${entry.sourceIndex}: missing EngCode`);
-        if (!entry.activity) errors.push(`Row ${entry.sourceIndex}: missing Activity`);
-        if (!entry.loc1) errors.push(`Row ${entry.sourceIndex}: missing Loc1`);
-        if (!entry.loc2) errors.push(`Row ${entry.sourceIndex}: missing Loc2`);
-        if (entry.legacyTimeType) warnings.push(`Row ${entry.sourceIndex}: Time Type 02 已停用，已自动按 03（Over Time/Other Time）填入。`);
+        if (status) status(`正在核对第 ${index + 1}/${entries.length} 行…`);
+        if (!currentTimeTypes().some((item) => item.value === entry.timeType)) errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 无效工时类型 ${entry.timeType}`);
+        if (!["C", "P", "N"].includes(entry.type)) errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 无效项目类型 ${entry.type}`);
+        if (!entry.engCode) errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 缺少 EngCode`);
+        if (!entry.activity) errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 缺少 Activity`);
+        if (!entry.loc1) errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 缺少 Loc1`);
+        if (!entry.loc2) errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 缺少 Loc2`);
+        if (entry.legacyTimeType) warnings.push(`第 ${entry.sourceIndex || index + 1} 行 · Time Type 02 已停用，已自动按 03（Over Time/Other Time）填入。`);
         if (descRule && entry.description && !descRule.test(entry.description)) {
-          warnings.push(`Row ${entry.sourceIndex}: 描述含 TIM 不允许的特殊字符，保存时可能报错。`);
+          warnings.push(`第 ${entry.sourceIndex || index + 1} 行 · 描述含 TIM 不允许的特殊字符，保存时可能报错。`);
         }
-        if (!Object.values(entry.hoursByDay).some((value) => parseNumber(value))) warnings.push(`Row ${entry.sourceIndex}: no hours entered`);
+        if (!Object.values(entry.hoursByDay).some((value) => parseNumber(value))) errors.push(`第 ${entry.sourceIndex || index + 1} 行没有工时，请补齐或删除该行。`);
         dayFields.forEach((day) => {
           const hours = parseNumber(entry.hoursByDay[day]);
-          if (hours < 0 || hours > 100) errors.push(`Row ${entry.sourceIndex}: ${day} hours ${hours} is out of range 0-100`);
+          if (hours < 0 || hours > 24) errors.push(`第 ${entry.sourceIndex} 行 ${day} 工时须在 0 至 24 之间。`);
         });
         if (errors.length) continue;
         const engList = await getEngList(entry.type);
         if (!engList.some((item) => String(item.engCode) === String(entry.engCode))) {
-          errors.push(`Row ${entry.sourceIndex}: EngCode ${entry.engCode} is not in my-eng list for Type ${entry.type}`);
+          errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 项目 ${entry.engCode} 不在 ${entry.type} 类型的项目清单里`);
           continue;
         }
         const lookupKey = `${entry.type}:${entry.engCode}`;
@@ -1765,21 +1817,21 @@ void((() => {
         const activities = Array.isArray(lookup.engActivities) ? lookup.engActivities : [];
         const activity = activities.find((item) => String(item.code) === String(entry.activity));
         if (!activity) {
-          errors.push(`Row ${entry.sourceIndex}: Activity ${entry.activity} is not valid for ${entry.type}/${entry.engCode}`);
+          errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 项目 ${entry.type}/${entry.engCode} 不支持活动 ${entry.activity}，请选择有效活动`);
           continue;
         }
         const locations = await getLocations(entry.loc1);
         const location = locations.find((item) => String(item.workLocationCode) === String(entry.loc2) || String(item.workLocationValue) === String(entry.loc2) || String(item.workLocationName) === String(entry.loc2));
         if (!location) {
-          errors.push(`Row ${entry.sourceIndex}: Loc2 ${entry.loc2} is not valid under Loc1 ${entry.loc1}`);
+          errors.push(`第 ${entry.sourceIndex || index + 1} 行 · 地点 ${entry.loc2} 不属于 ${entry.loc1}`);
           continue;
         }
         if (entry.type === "P" && lookup.engType && lookup.engType !== "P") {
-          warnings.push(`Row ${entry.sourceIndex}: requested P/${entry.engCode}, lookup returned engType ${lookup.engType}; using requested Type P.`);
+          warnings.push(`第 ${entry.sourceIndex || index + 1} 行 · requested P/${entry.engCode}, lookup returned engType ${lookup.engType}; using requested Type P.`);
         }
         if (entry.timeType !== "01") {
-          warnings.push(`Row ${entry.sourceIndex}: Time Type ${entry.timeType} 属于加班/其他工时，请确认审批人和说明；工具不填写审批字段。`);
-          if (needOtEvidence || needOtNotes) warnings.push(`Row ${entry.sourceIndex}: 当前站点要求加班审批证据/说明（${[needOtEvidence ? "otApprovalEvidence" : "", needOtNotes ? "timesheetOtNotes" : ""].filter(Boolean).join("、")}），保存前请人工补齐。`);
+          warnings.push(`第 ${entry.sourceIndex || index + 1} 行 · Time Type ${entry.timeType} 属于加班/其他工时，请确认审批人和说明；工具不填写审批字段。`);
+          if (needOtEvidence || needOtNotes) warnings.push(`第 ${entry.sourceIndex || index + 1} 行 · 当前站点要求加班审批证据/说明（${[needOtEvidence ? "otApprovalEvidence" : "", needOtNotes ? "timesheetOtNotes" : ""].filter(Boolean).join("、")}），保存前请人工补齐。`);
         }
         const rowTotal = totalHours(entry).toFixed(1);
         built.push({
@@ -1881,158 +1933,63 @@ void((() => {
       });
     }
 
-    function insertRollforwardRows(rows) {
-      const vm = findTimesheetVm();
-      if (!Array.isArray(vm.$data.tableData)) {
-        if (vm.$set) vm.$set(vm.$data, "tableData", []);
-        else vm.$data.tableData = [];
-      }
-      const table = vm.$data.tableData;
-      rememberWeekSnapshot(table);
-      pushUndoSnapshot(table);
-      state.addedCount = rows.length;
-      const blanks = table.filter(isBlankRow);
-      let reused = 0;
-      while (reused < rows.length && reused < blanks.length) {
-        Object.assign(blanks[reused], rows[reused]);
-        reused += 1;
-      }
-      const appended = rows.slice(reused);
-      appended.forEach((row) => table.push(row));
-      table.forEach((row, index) => {
-        row.$index = index;
-      });
-      vm.$nextTick?.(() => {});
-      return {
-        before: state.backup.length,
-        after: table.length,
-        added: rows.length,
-        reused,
-        appended: appended.length
-      };
-    }
-    async function rollforwardFromLastWeek(options = {}) {
-      const vm = findTimesheetVm();
-      const upId = vm.$data.upTimesheetId;
-      if (!upId) throw new Error("找不到上一周的工时表（upTimesheetId 为空）");
-      const data = await apiJson("/@gw/admin-api/timesheet/info/item/get-info", {
-        method: "POST",
-        body: {
-          timesheetId: upId,
-          gpn: null,
-          weekEnd: null
-        },
-      });
-      const items = Array.isArray(data && data.itemList) ? data.itemList : [];
-      const source = items.filter((item) => item && (item.engCode || dayFields.some((day) => parseNumber(item[day]))));
-      if (!source.length) throw new Error("上周工时表里没有可复制的行");
-      const nonBlank = (vm.$data.tableData || []).filter((row) => !isBlankRow(row));
-      if (nonBlank.length && !options.force) {
-        return {
-          needConfirm: true,
-          existing: nonBlank.length,
-          source: source.length,
-          upId
-        };
-      }
-      const rows = [];
-      const locationCache = new Map();
-      for (const item of source) {
-        const loc1 = normalizeLoc1(item.loc1 || "CHN");
-        let cityData = (vm.$data.tableData || []).find((row) => Array.isArray(row.cityData) && normalizeLoc1(row.loc1) === loc1)?.cityData;
-        if (!cityData) {
-          if (!locationCache.has(loc1)) locationCache.set(loc1, await getLocations(loc1));
-          cityData = locationCache.get(loc1);
+
+    function appendSelection(table, entries, duplicatesAllowed = new Set()) {
+      const additions = [], duplicates = [];
+      const known = table.filter((row) => !isBlankRow(row));
+      entries.forEach((row, index) => {
+        const values = dailyValues(row);
+        const exact = known.some((r) => rowSignature(r) === rowSignature(row));
+        const key = JSON.stringify(rowFields(row));
+        const overlap = exact || known.some((r) => JSON.stringify(rowFields(r)) === key && dailyValues(r).some((v, i) => v && values[i]));
+        if (overlap) duplicates.push({ row, index, exact });
+        if (!overlap || duplicatesAllowed.has(index)) {
+          known.push(row);
+          additions.push(row);
         }
-        const dayValues = {};
-        let total = 0;
-        dayFields.forEach((day) => {
-          const value = parseNumber(item[day]);
-          total += value;
-          dayValues[day] = value ? String(Number(item[day]).toFixed(1)) : "";
-        });
-        rows.push({
-          timeType: item.timeType || "01",
-          type: item.type || "P",
-          engCode: String(item.engCode || ""),
-          engName: item.engName || "",
-          activity: String(item.activity || ""),
-          description: item.description || "",
-          activityDescription: item.activityDescription || "",
-          engDescription: item.engDescription || "",
-          clientName: item.clientName == null ? null : item.clientName,
-          loc1: loc1,
-          loc2: item.loc2 || "",
-          saturday: dayValues.saturday,
-          sunday: dayValues.sunday,
-          monday: dayValues.monday,
-          tuesday: dayValues.tuesday,
-          wednesday: dayValues.wednesday,
-          thursday: dayValues.thursday,
-          friday: dayValues.friday,
-          cityData: cityData,
-          total: null,
-          rowTotal: total.toFixed(1),
-          "$cellEdit": true,
-          "$timeType": item.timeType || "01",
-          engSubType: item.engSubType == null ? null : item.engSubType,
-          taskType: null,
-          overtimeApproverEm: null,
-          overtimeApproverEp: null,
-          bdId: null,
-          involvedCode: null,
-          involvedName: null,
-          fileList: [],
-          apOppoCode: "",
-          apOppoType: "",
-          apOppoName: "",
-          apOppoClientName: "",
-          remark: null,
-        });
-      }
-      const result = insertRollforwardRows(rows);
-      refreshSummary();
-      return {
-        ...result,
-        source: source.length,
-        upId
-      };
-    }
-
-    function appendRows(rows) {
-      const vm = findTimesheetVm();
-      if (!Array.isArray(vm.$data.tableData)) {
-        if (vm.$set) vm.$set(vm.$data, "tableData", []);
-        else vm.$data.tableData = [];
-      }
-      rememberWeekSnapshot(vm.$data.tableData);
-      pushUndoSnapshot(vm.$data.tableData);
-      state.addedCount = rows.length;
-      rows.forEach((row) => vm.$data.tableData.push(row));
-      vm.$data.tableData.forEach((row, index) => {
-        row.$index = index;
       });
-      vm.$nextTick?.(() => {});
+      return { additions, duplicates };
+    }
+
+
+    function asEntry(row, index) {
+      const [timeType, type, engCode, activity, loc1, loc2] = rowFields(row);
       return {
-        before: state.backup.length,
-        after: vm.$data.tableData.length,
-        added: rows.length
+        sourceIndex: index + 1, timeType: normalizeTimeType(timeType), type, engCode, activity, loc1, loc2,
+        legacyTimeType: String(row.timeType) === "02", description: row.description || "",
+        hoursByDay: Object.fromEntries(dayFields.map((day) => [day, parseNumber(row[day])])),
       };
     }
 
-    function undo() {
-      const vm = findTimesheetVm();
-      const rows = state.undoStack.length ? state.undoStack.pop() : state.backup;
-      if (!rows) throw new Error("No backup to restore.");
-      if (vm.$set) vm.$set(vm.$data, "tableData", rows.slice());
-      else vm.$data.tableData = rows.slice();
-      const restored = rows.length;
-      state.backup = state.undoStack.length ? state.undoStack[state.undoStack.length - 1] : null;
-      state.addedCount = 0;
-      refreshSummary();
-      return {
-        restored
-      };
+    async function fetchWeekRows(id) {
+      if (!id) throw new Error("未读到 TIM 工时表编号。");
+      const data = await apiJson("/@gw/admin-api/timesheet/info/item/get-info", {
+        method: "POST", body: { timesheetId: id, gpn: null, weekEnd: null },
+      });
+      if (!Array.isArray(data?.itemList)) throw new Error("TIM 未返回工时明细，无法核对。");
+      return data.itemList.filter((item) => item && !isBlankRow(item));
+    }
+
+    async function lastWeekEntries(snapshot) {
+      const upId = snapshot.vm.$data.upTimesheetId;
+      if (!upId) throw new Error("没有读到上一周的工时表。");
+      const source = await fetchWeekRows(upId);
+      assertSamePage(snapshot);
+      if (!source.length) throw new Error("上周工时表里没有可复制的行。");
+      return { upId, entries: source.map(asEntry) };
+    }
+
+    async function rollforwardFromLastWeek(options = {}) {
+      const snapshot = capturePage();
+      const { upId, entries } = await lastWeekEntries(snapshot);
+      const existing = snapshot.rows.filter((row) => !isBlankRow(row)).length;
+      if (!options.force) return { needConfirm: true, existing, source: entries.length, upId, entries };
+      const selected = entries.filter((entry, index) => options.selected ? options.selected.includes(index) : entry.timeType === "01");
+      if (!selected.length) throw new Error("请明确选择要沿用的行。");
+      const { additions } = appendSelection(snapshot.rows, selected);
+      if (!additions.length) return { noop: true, added: 0, skipped: selected.length };
+      const built = await validateAndBuild(additions);
+      return { ...appendRows(built.rows, snapshot, true), warnings: built.warnings, source: selected.length, upId };
     }
 
     function makeTemplate() {
@@ -2226,7 +2183,13 @@ void((() => {
         cells.push(`<c r="P${r}"><f>IFERROR(LEFT($C${r},FIND(" —",$C${r})-1),$C${r})</f></c>`);
         rows.push(`<row r="${r}">${cells.join("")}</row>`);
       }
-      const validations = [];
+      // Mirror the paste parser: one decimal place, signed only for ledger rows.
+      const hoursValidation = (range, start, signed) => {
+        const bounds = signed ? "-24 至 24" : "0 至 24";
+        const formula = `AND(ISNUMBER(${start}),ABS(${start})<=24,ROUND(${start},1)=${start}${signed ? "" : "," + start + ">=0"})`;
+        return `<dataValidation type="custom" allowBlank="1" showInputMessage="1" showErrorMessage="1" errorStyle="stop" promptTitle="工时" prompt="请输入 ${bounds} 小时，最多一位小数" errorTitle="请检查小时数" error="输入 ${bounds} 的数字，最多一位小数。例如 7.5" sqref="${range}"><formula1>${xlsxEsc(formula)}</formula1></dataValidation>`;
+      };
+      const validations = [hoursValidation(`H2:N${maxRows}`, "H2", false)];
       const addValidation = (sqref, formula) => validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" errorStyle="warning" errorTitle="下拉里没有？" error="下拉选项是下载当天的清单。可以直接手动输入，粘贴回面板时会按 TIM 实时清单核对并纠正。" sqref="${sqref}"><formula1>${xlsxEsc(formula)}</formula1></dataValidation>`);
       addValidation(`A2:A${maxRows}`, "TTList");
       addValidation(`B2:B${maxRows}`, "TypeList");
@@ -2248,30 +2211,34 @@ void((() => {
         "使用说明",
         "下拉选项来自「下载模板当天」你的 TIM 清单。新增项目/活动后，旧模板下拉里可能没有，可以直接手动输入（会提示），粘贴回面板时会按 TIM 实时清单核对并纠正。",
         "批量添加项目：面板右上角 ⋯ →「批量加项目」，粘贴编号，一次加入 TIM 项目清单。",
-        "Timesheet 表每行一项；填完复制整片区域，粘贴回面板，核对字段后再应用。",
-        "宽表流水 表一行一笔流水（日期 + 小时，正负都行）。换项目/活动时：转出行填负数、转入行填正数，同一键的正负相加就是这一项当周最终保留的工时；Transfer Out / Transfer In 的写法也认。",
-        "改历史周：粘贴宽表流水 → 设置描述规则 → ⋯ →「批量修改工时」→「一键开始处理」，逐周自动填入；每周请自己在 TIM 点保存，工具检测到保存后自动去下一周。",
-        "工具只改 TIM 页面，不保存也不提交；保存请自己在 TIM 里点。扣到 0 小时的行 TIM 不接受，工具会自动清除。",
-        "让同事更新：面板右上角 ⋯ →「检查更新」，会在后台自动更新到最新版；使用教程也在同一个菜单里。",
+        "Timesheet 每行一项，按周六至周五填入 0 至 24 小时。用小数表示小时，最多一位小数，例如 7.5。",
+        "宽表流水每行一笔。TransactionDate 用 YYYY-MM-DD 格式。周结束日期可留空，填写时请用对应周五。",
+        "转出填负数，转入填正数，也可以用 AmendStatusDesc 指明 Transfer Out 或 Transfer In。地点不同请分别填写 Loc1 和 Loc2。",
+        "复制含表头的区域，在助手中按 Ctrl+V。检查每日合计、工时类型和地点。重复的记录默认跳过。",
+        "多周修订会进入批量模式。选择对应行并核对本周变动，再开始处理。加班或其他工时请在 TIM 补齐审批信息。",
+        "每周都要在 TIM 手动保存。助手核对通过后才会前往下一周，提交也请在 TIM 完成。",
       ];
       const explainRows = explainLines.map((text, index) => `<row r="${index + 1}">${inline(`A${index + 1}`, text)}</row>`).join("");
       const sheet3 = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="110" customWidth="1"/></cols><sheetData>${explainRows}</sheetData></worksheet>`;
-      const wideHeader = ["Time Type", "Type", "EngCode", "Activity", "Description", "TransactionDate", "ChargeHours", "TransactionCycleDate"];
+      const wideHeader = ["Time Type", "Type", "EngCode", "Activity", "Description", "TransactionDate", "ChargeHours", "TransactionCycleDate", "Loc1", "Loc2", "AmendStatusDesc"];
       const wideRows = [`<row r="1">${wideHeader.map((text, index) => inline(`${xlsxCol(index)}1`, text)).join("")}</row>`];
       const wideMax = 301;
       for (let r = 2; r <= wideMax; r += 1) wideRows.push(`<row r="${r}"></row>`);
-      const wideValidations = [];
+      const wideValidations = [hoursValidation(`G2:G${wideMax}`, "G2", true)];
       const addWideValidation = (sqref, formula) => wideValidations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" errorStyle="warning" errorTitle="下拉里没有？" error="下拉选项是下载当天的清单。可以直接手动输入，粘贴回面板时会按 TIM 实时清单核对并纠正。" sqref="${sqref}"><formula1>${xlsxEsc(formula)}</formula1></dataValidation>`);
       addWideValidation(`A2:A${wideMax}`, "TTList");
       addWideValidation(`B2:B${wideMax}`, "TypeList");
       if (data.engByType.P.length || data.engByType.C.length || data.engByType.N.length) addWideValidation(`C2:C${wideMax}`, 'INDIRECT("ENG_"&$B2)');
+      addWideValidation(`I2:I${wideMax}`, "LOC1List");
+      if (data.locations.length) addWideValidation(`J2:J${wideMax}`, 'INDIRECT("LOC_"&$I2)');
+      addWideValidation(`K2:K${wideMax}`, '"Original,Transfer In,Transfer Out"');
       const sheet4 = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="5" max="5" width="46" customWidth="1"/><col min="6" max="8" width="16" customWidth="1"/></cols><sheetData>${wideRows.join("")}</sheetData><dataValidations count="${wideValidations.length}">${wideValidations.join("")}</dataValidations></worksheet>`;
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="5" max="5" width="46" customWidth="1"/><col min="6" max="11" width="21" customWidth="1"/></cols><sheetData>${wideRows.join("")}</sheetData><dataValidations count="${wideValidations.length}">${wideValidations.join("")}</dataValidations></worksheet>`;
       const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Timesheet" sheetId="1" r:id="rId1"/><sheet name="宽表流水" sheetId="4" r:id="rId5"/><sheet name="Lists" sheetId="2" state="hidden" r:id="rId2"/><sheet name="说明" sheetId="3" r:id="rId4"/></sheets><definedNames>${definedNames}</definedNames></workbook>`;
       const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>`;
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
       return zipStore([
         {
           name: "[Content_Types].xml",
@@ -2334,15 +2301,7 @@ void((() => {
       }, 1000);
       return link.download;
     }
-    async function copyText(text) {
-      try {
-        if (!navigator.clipboard?.writeText) return false;
-        await Promise.race([navigator.clipboard.writeText(text), new Promise((_, reject) => setTimeout(() => reject(new Error("Clipboard timeout")), 650)), ]);
-        return true;
-      } catch {
-        return false;
-      }
-    } // FY27 描述检查（POC）：只判断描述文本，不判断 SG 映射、工时数和人员权限。
+    // FY27 描述检查（POC）：只判断描述文本，不判断 SG 映射、工时数和人员权限。
     const FY27_SUFFIXES = ["-C", "-函证-C", "-Q", "-C-CSP01", "-C-CSP02", "-E1", "-函证-E1", "-E2", "-K1", "-L1", "-L2", "-K1-OSP盘点", "-J1-OSP盘点", "-K1-OSP权属", "-L1-OSP权属", "-F盘点实施全面", "-F盘点与账面核对", "-J1", "-N", "-M", "-PAL", "-VC&VD", "-U财务费用", "-U资产处置损益", "-U营业外收入", "-U营业外支出", "-PBC", "-合并附注（XXX）", "-Skywind", "-函证先行", "-UGP-TOD时点法", "-K2成本法", "-K2-OSP盘点", "-K2-OSP权属", "-P1其他应付款", "-P1应付股利", "-P1应付利息", "-P1其他流动负债", "-函证-应付账款", "-函证-合同负债", "-函证-预收账款", "-函证-其他应付账款", "-函证-应付股利", "-函证-应付利息", "-N&PSURL", "-G1其他应收款", "-G1应收股利", "-G1应收利息", "-G1其他流动资产", "-G3", "-函证-G3", "-函证-其他应收款", "-函证-应收股利", "-函证-应收利息", "-O", "-OOT", "-J1工程类", "-Q-OSP资本化", "-P4", "-U其他收益", "-D金融工具投资", "-C-WT", "-C-TOC", "-Q-WT", "-Q-TOC", "-N-WT", "-N-TOC", "-VCD-WT", "-VCD-TOC", "-K-WT", "-K-TOC", "-L1-WT", "-L1-TOC", "_AFS_基础套餐-方案定制", "_AFS_基础套餐-形成初稿", "_AFS_CFS-模板定制", "_AFS_CFS-生成底稿", "_AFS_数据整理-模板定制", "_AFS_数据整理-生成底稿", "_AFS_清Q管理", "_AFS_DB流程管理", "-其他-Q2", "-其他-C-OSP盘点", "-其他-C-CSPO3", "-其他-C-CSPO4", "-其他-C-CSPO5", "-其他-E4", "-其他-函证-E4", "-其他-G2", "-其他-F存货", "-其他-F盘点计划全面", "-其他-F盘点计划循环", "-其他-F盘点实施循环", "-其他-P3", "-其他-P5", "-其他-P6", "-其他-T", "-其他-UGP合同审阅", "-其他-UGP", "-其他-UGP-TOD时段法", "-其他-OSP成本倒轧", "-其他-V1-CSP03", "-其他-V1-CSP04", "-其他-V1-CSP05", "-其他-U制造费用", "-其他-U投资收益", "-其他-VC补充核查", "-其他-U研发费用", "-其他-OSP研发费用", "-其他-I1", "-其他-S", "-其他-K2公允价值法", "-其他-D交易性金融资产", "-其他-K2评估复核", "-其他-D评估复核", "-其他-T1", "-其他-TEPS", "-其他-T1评估复核", "-其他-H", "-其他-企业合并", "-其他-L3", "-其他-长期资产减值迹象识别", "-其他-长期资产减值测试", "-其他-长期资产减值评估复核", "-其他-LRE售后回租", "-其他-LRE转租赁", "-其他-IFRS18", "-其他-VSE-All", "-其他-VSE-AFS", "-其他-VSE-Canvas", "-其他-XXX（具体工作）", "-C-WT全流程", "-C-TOC全流程", "-N-WT全流程", "-N-TOC全流程", "-VCD-WT全流程", "-VCD-TOC全流程", "-K-WT全流程", "-K-TOC全流程", "-L1-WT全流程", "-L1-TOC全流程", "-VB-WT全流程", "-VB-TOC全流程", "-VPA-WT全流程", "-VPA-TOC全流程", "-Q-WT全流程", "-Q-TOC全流程", "-FSO-BCM_Review-简版", "-FSO-BCM_Review-详版", "-FSO-BCM-银行", "-FSO-BCM-非银", "-FSO-BCM-向央行借款&同业存款", "-FSO-BCM-应付债券", "-FSO-INS-内控", "-FSO-INS-C", "-FSO-INS-P", "-FSO-INS-S", "-FSO-INS-H(标类投资）", "-FSO-INS-H(投资函证）", "-FSO-INS-核数", "-FSO-批量底稿流程", "-FSO-WAM-函证全流程", "-FSO-WAM-产品", "-FSO-WAM-管理公司", "-FSO-PE-基金-C", "-FSO-PE-基金-C-函证", "-FSO-PE-基金-G", "-FSO-PE-基金-G-函证", "-FSO-PE-基金-P", "-FSO-PE-基金-T", "-FSO-PE-基金-U", "-FSO-PE-管理人-C", "-FSO-PE-管理人-C-函证", "-FSO-PE-管理人-G", "-FSO-PE-管理人-P", "-FSO-PE-管理人-U", "-FSO-PE-基金-Entity", "-FSO-PE-管理人-Entity", "-FSO-HK-BCM-Review", "-FSO-HK-BCM-check", "-FSO-HK-BCM-SWP", "-FSO-HK-INS-Section", "-FSO-HK-INS-专项报告", "-FSO-其他-XXX（具体工作）", "-LRE", "-ECL", "-PBOC信用报告", "-PBOC开立户清单", "-底稿迁移", "-SPA-AFS", "-SPA-TOD", "-SPA-WP", "-SPA-PBC", "-SPA-其他"];
     const FY27_WP_RE = /(?<!\d)(\d{8})(?!\d)\s*[-–—]\s*EDC\s*(\d{9})(?!\d)/gi;
     const FY27_SUFFIX_BOUNDARY = /^(?:[-_/（(\s]|[一-鿿])/;
@@ -2490,236 +2449,6 @@ void((() => {
       return result;
     }
 
-    function createDescriptionCheck(root) {
-      const tools = root.querySelector(".tools");
-      if (!tools) return {
-        run() {}
-      };
-
-      const style = document.createElement("style");
-      style.textContent = `
-      #bom-smart-fill-panel .poc-check {
-        margin: 0 16px 10px;
-        padding: 8px 10px;
-        border: 1px solid rgba(0, 0, 0, .08);
-        border-radius: 10px;
-        background: #fbfbfb;
-      }
-      #bom-smart-fill-panel .poc-check.collapsed { padding: 6px 10px; }
-      #bom-smart-fill-panel .poc-check.collapsed .poc-body { display: none; }
-      #bom-smart-fill-panel .poc-head { display: flex; align-items: center; gap: 6px; min-height: 22px; line-height: 20px; cursor: pointer; }
-      #bom-smart-fill-panel .poc-caret { margin-left: auto; color: rgba(0, 0, 0, .32); font-size: 10px; line-height: 1; transition: transform .15s ease; }
-      #bom-smart-fill-panel .poc-check:not(.collapsed) .poc-caret { transform: rotate(90deg); }
-      #bom-smart-fill-panel .poc-title { font-size: 12px; font-weight: 600; line-height: 20px; color: rgba(0, 0, 0, .78); }
-      #bom-smart-fill-panel .poc-poc {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        box-sizing: border-box;
-        height: 20px;
-        padding: 0 6px;
-        border: 1px solid #fed7aa;
-        border-radius: 999px;
-        background: #fff4e6;
-        color: #b54708;
-        font-size: 9px;
-        font-weight: 700;
-        line-height: 20px;
-        letter-spacing: .03em;
-      }
-      #bom-smart-fill-panel .poc-state { color: rgba(0, 0, 0, .4); font-size: 10px; line-height: 20px; }
-      #bom-smart-fill-panel .poc-run {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        box-sizing: border-box;
-        margin-left: 4px;
-        height: 20px;
-        min-height: 20px;
-        padding: 0 8px;
-        border-radius: 7px;
-        background: #fff;
-        font-size: 10px;
-        line-height: 20px;
-      }
-      #bom-smart-fill-panel .poc-summary { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
-      #bom-smart-fill-panel .poc-chip {
-        padding: 2px 7px;
-        border-radius: 999px;
-        background: #f2f4f7;
-        color: rgba(0, 0, 0, .6);
-        font-size: 10px;
-      }
-      #bom-smart-fill-panel .poc-chip.valid { background: #ecfdf3; color: #067647; }
-      #bom-smart-fill-panel .poc-chip.notes { background: #fffaeb; color: #b54708; }
-      #bom-smart-fill-panel .poc-chip.invalid { background: #fef3f2; color: #b42318; }
-      #bom-smart-fill-panel .poc-chip.unknown { background: #fff4e6; color: #b54708; }
-      #bom-smart-fill-panel .poc-chip.total { background: #f2f4f7; color: rgba(0, 0, 0, .6); }
-      #bom-smart-fill-panel .poc-note {
-        margin-top: 5px;
-        color: rgba(0, 0, 0, .42);
-        font-size: 10px;
-        line-height: 1.4;
-      }
-      #bom-smart-fill-panel .poc-toggle {
-        height: 22px;
-        min-height: 22px;
-        margin-top: 5px;
-        padding: 0 8px;
-        border-radius: 7px;
-        background: #fff;
-        font-size: 10px;
-      }
-      #bom-smart-fill-panel .poc-details {
-        max-height: 140px;
-        margin-top: 5px;
-        padding-top: 5px;
-        border-top: .5px solid rgba(0, 0, 0, .06);
-        overflow: auto;
-      }
-      #bom-smart-fill-panel .poc-issue {
-        padding: 4px 0;
-        border-bottom: .5px solid rgba(0, 0, 0, .04);
-        font-size: 10px;
-        line-height: 1.4;
-      }
-      #bom-smart-fill-panel .poc-issue:last-child { border-bottom: 0; }
-      #bom-smart-fill-panel .poc-issue-head { display: flex; align-items: center; gap: 6px; }
-      #bom-smart-fill-panel .poc-issue-row { color: rgba(0, 0, 0, .7); font-weight: 600; }
-      #bom-smart-fill-panel .poc-issue-status.invalid { color: #b42318; font-weight: 600; }
-      #bom-smart-fill-panel .poc-issue-status.notes { color: #b54708; font-weight: 600; }
-      #bom-smart-fill-panel .poc-issue-status.unknown { color: #b54708; font-weight: 600; }
-      #bom-smart-fill-panel .poc-issue-desc { margin-top: 2px; color: rgba(0, 0, 0, .48); word-break: break-word; }
-      #bom-smart-fill-panel .poc-more { padding: 5px 0 2px; color: rgba(0, 0, 0, .4); font-size: 10px; }
-    `;
-      root.appendChild(style);
-
-      const box = document.createElement("div");
-      box.className = "poc-check collapsed";
-      box.innerHTML = `
-      <div class="poc-head">
-        <span class="poc-title">描述检查</span>
-        <span class="poc-poc">POC</span>
-        <span class="poc-state" hidden></span>
-        <span class="poc-caret" aria-hidden="true">▸</span>
-        <button class="poc-run" type="button" data-action="check">检查</button>
-      </div>
-      <div class="poc-body">
-        <div class="poc-summary" hidden></div>
-        <div class="poc-note">本功能暂处于 POC 阶段，当前仅校验描述文本，暂不检验 SG 单号等；结果仅供参考，不阻断填写流程。</div>
-        <button class="poc-toggle" type="button" hidden>查看问题行</button>
-        <div class="poc-details" hidden></div>
-      </div>
-    `;
-      tools.after(box);
-
-      box.querySelector(".poc-head").addEventListener("click", (event) => {
-        if (event.target.closest("button")) return;
-        box.classList.toggle("collapsed");
-      });
-
-      const state = box.querySelector(".poc-state");
-      state.hidden = true;
-      const summary = box.querySelector(".poc-summary");
-      const note = box.querySelector(".poc-note");
-      const toggle = box.querySelector(".poc-toggle");
-      const details = box.querySelector(".poc-details");
-      const baseNote = "本功能暂处于 POC 阶段，当前仅校验描述文本，暂不检验 SG 单号等；结果仅供参考，不阻断填写流程。";
-      const reasonText = {
-        DESCRIPTION_EMPTY: "描述为空",
-        WP_ORDER_MISSING: "未识别到有效 WP 单号",
-        MULTIPLE_WP: "包含多个 WP 单号",
-        ENGAGEMENT_MISMATCH: "WP 单号与 EngCode 不一致",
-        SUFFIX_MISSING: "缺少服务后缀",
-        SUFFIX_NOT_CANONICAL: "后缀不在 FY27 标准后缀内",
-        SERVICE_DO_NOT_ORDER: "SPA 系列请勿下单",
-        EXTRA_PREFIX: "WP 单号前有额外文字",
-        ADM_CATALOG: "ADM/OC 目录类描述，POC 未逐条比对",
-        TRDA_ADM_CATALOG: "TRDA ADM 目录类描述，POC 未逐条比对",
-        TRDA_CATALOG: "TRDA 目录类描述，POC 未逐条比对",
-        IDLE_CATALOG: "Idle 目录类描述，POC 未逐条比对",
-        CATALOG_DESCRIPTION: "目录类描述，POC 未逐条比对",
-        UNCLASSIFIED: "非空描述，但暂无法分类，请自行核实填写是否合规",
-        PARTIAL_ENG: "缺少 EngCode，未校验一致性",
-      };
-      const statusText = {
-        INVALID: "不合规",
-        NOTES: "需复核",
-        UNKNOWN: "未分类"
-      };
-      let issueCount = 0;
-
-      toggle.addEventListener("click", () => {
-        const show = details.hidden;
-        details.hidden = !show;
-        toggle.textContent = show ? "收起问题行" : `查看问题行 (${issueCount})`;
-      });
-
-      function render(result) {
-        summary.hidden = false;
-        details.hidden = true;
-        toggle.hidden = true;
-        state.hidden = false;
-        state.textContent = "已检查";
-
-        if (result.missingDescription) {
-          summary.innerHTML = `<span class="poc-chip total">未找到 Description 列</span>`;
-          note.textContent = "当前表没有 Description 列。";
-          return;
-        }
-        if (!result.total) {
-          summary.innerHTML = `<span class="poc-chip total">暂无可检查行</span>`;
-          note.textContent = baseNote;
-          return;
-        }
-
-        const chips = [`<span class="poc-chip total">共 ${result.total} 行</span>`];
-        if (result.valid) chips.push(`<span class="poc-chip valid">描述合规 ${result.valid}</span>`);
-        if (result.notes) chips.push(`<span class="poc-chip notes">需复核 ${result.notes}</span>`);
-        if (result.invalid) chips.push(`<span class="poc-chip invalid">不合规 ${result.invalid}</span>`);
-        if (result.unknown) chips.push(`<span class="poc-chip unknown">未分类 ${result.unknown}</span>`);
-        summary.innerHTML = chips.join("");
-        note.textContent = baseNote + (result.partial ? " 部分列缺失，未完整校验。" : "");
-
-        issueCount = result.issues.length;
-        if (!issueCount) return;
-        toggle.hidden = false;
-        toggle.textContent = `查看问题行 (${issueCount})`;
-        const items = result.issues.slice(0, 30).map((item) => {
-          const statusClass = item.status === "INVALID" ? "invalid" : item.status === "NOTES" ? "notes" : "unknown";
-          return `<div class="poc-issue">
-          <div class="poc-issue-head">
-            <span class="poc-issue-row">第 ${item.row} 行</span>
-            <span class="poc-issue-status ${statusClass}">${statusText[item.status] || item.status}</span>
-            <span>${escapeHtml(reasonText[item.reason] || item.reason)}</span>
-          </div>
-          <div class="poc-issue-desc">${escapeHtml(item.description || "（空）")}</div>
-        </div>`;
-        }).join("");
-        details.innerHTML = items + (issueCount > 30 ? `<div class="poc-more">还有 ${issueCount - 30} 行未列出</div>` : "");
-      }
-
-      function run() {
-        box.classList.remove("collapsed");
-        try {
-          state.textContent = "检查中";
-          const vm = findTimesheetVm();
-          const rows = Array.isArray(vm && vm.$data && vm.$data.tableData) ? vm.$data.tableData : [];
-          render(checkTimesheetDescriptions(rows));
-        } catch (err) {
-          state.textContent = "检查不可用";
-          summary.hidden = true;
-          toggle.hidden = true;
-          details.hidden = true;
-          note.textContent = "POC 描述检查暂时不可用：" + (err && err.message ? err.message : String(err));
-        }
-      }
-
-      return {
-        run
-      };
-    }
-
     function createPanel() {
       const old = document.querySelector("#bom-smart-fill-panel");
       if (old) old.remove();
@@ -2727,62 +2456,299 @@ void((() => {
       root.id = "bom-smart-fill-panel";
       const logoSrc = "data:image/gif;base64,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TqFK3drx5wKmWMM+Lcq1rEWgB4SKFavVrNuHA5SCXbu27du7B6lapct3LN6/A73O7cvXLmCzQJcyIMzY8OGocfcynuz4sU29gydTJmu55s+gVzWL9tuZZgEFaUOPFl25tMrImVePbu16atXYslfTrg3yM+7csnfz5nhaMvDjWTkP9whbNXLkwpdPxOz8+fPo0h36Vmu9O1bs2RUm/zXuvTz48AWbl18f9jz6n+TZs3e/fLv8++2Voy84/jf+9fR1Rt1/BH6nX3aCVVcgfgHihRZ3C/63GAIINGhWfwpG2B0DFKb1wAIKFECAdANquF6HByQAYgEFHOiabxmauBqHaR0AYgMtusjbgzHK2NeECHi4IgE61idXjz6KxWGQKQ5ZJIK3IZmkUx2qqACOAzwZXoJT8rWkkCESuV9DiUHY5YRpWcmilmMGJleXTtHYpANYstlmYFH6CCSYItp5J0HbLRbhl02G6eefBp2WWoQo3pgjohaphx+hHxoKKUYlrodmoX1eqlGg5clpI52PerpRcf6thmKlnZra1ZuCyv9GqJpEHuoqXAXEJ1qjV5Z660f2iUapk7+ShOFkKNKaZbFTHfkjk6PWyexJ8P22KrHTohSsALM6aWu2GmFIaa9igstSc3yWa65LBSyQQAIPhOjrujD9BIG69Oar77789uvvvwAHLPDABBds8MEIJ6zwwgw37PDDEEcs8cQUV7zVALVmqfHGHHfs8cca4ysQxiCXHPK3eWVssscij1RAADDHLPPMNNdsM80GGDTAzTzPbADKBBHQ89ABjHjSy0QnrbTRBBmg9M1MU+T00zgDTRHSVGdddXpTaw3zzxUJ7XXMUZeE9dhelw2A2Gir/VDXXoON0tloZy13YHBrfTdEbI//7bbLdaOdM3+B/63QAHnbvRLdgVOtX+JU791Q315bfVbjY0u+c92G5wX5052LxDjmSydat+TinW755aTrrRzidReg3eelszR660SrTbnWbO4e+eqs457167QnLftCsKMNfPDCPz140IE/6fvTx7d0e/M9q1080c97LvjyzGOftObRJzR97eyKn7Xa14+PUPJxgx+++kNrvv3QB7afe0z6Z7/y/yczyPncxzXByaR/PJOfQu6XvYIgMIEHVN5UTgcoBt6sejB5oM0UuEDODcSCNkOd9SQ4FRDWDGyb85tpSFiSAe7PhFubiQZrxsHDwdBnLhxa6FQyQ5rVMHWCM2BN/3o4sx92kH43M+L8nqbE9yHRZjtcHAtPcsPAiTCDUzQJ/J5YtJ4QUWYECKMYx0jGMpbxUDls3RWxyEWeRRFvbWziRb4ovDcOJI2N655N6Ig7O34QiWvkXxvdKJEUis+PUhwkFCfCR+7JESONJB0iR1bFpE2Sh4pc5ETwqDipRBJzlwTAFkn3yIx8snGhXJvwMHiUUxbOIpUMYSlNmcmapVKUrbtlSlzpQYtwsmeBHGItaabLUaYNMcOcmS5VSUFkJpNsmIolzGZ5KsGx6JrYzKY2s2mAZTLTa6zcSiOp2RBDru8t47xJ29CZxZeYk2re3GU7XfJO0LFzbORkSD3RV9SWdM5kn5a8Z+XUqUK3+NMn6zToPFsC0P0pFJ8EPeZDB/rPhDozbQDM6MfgYtF+Cs4AIA2pSEdK0pKaNJiB6ShXeIk9lI5MpeJ8piO1A1NPyrR+dmqoDgV6U1nStKAX7ekJc1rTqLC0eS7FJVA9KlSflrOorWyqU/UJVaMcVXhJ1WkDJypVmWW1ql7sagyputSVitVnRC1rTM8as6+q1aZs/VpaJRrUs7qVrmWRJhfnqrVwSgVjZgysYAdL2MKGMaeGFWw+LcbYxjr2sZCNrGQn66mAAAAh+QQJCAAAACwAAAAApgCqAIP////+23X+5I75+PX25bHy6tD/4Xnv7OTs3a3/9NcAAAAAAAAAAAAAAAAAAAAAAAAI/wABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJsybNAQkSDLDJU+aAAwgEBBCws6fRlQMICDAQoCnRo1BLDiiwtKnVoUWjauU4VenVr0+3ir14wOvXs2HHqn2YtOrZt2nXyj04VYDQt3ixzt07sOvdvHnj8h1b1i1gwIIHQ23L9LBjvYoXU/372HHiyD4LBK3M2WlWzD6VNu7M+TJolXVHk+5s+rTUyatje3adcupm2bhb0+7IGLdvyLtBpv5NXHdwinUpE/dt/DjbAqKXSwfuHHn06dObV6dLVTV26dq3C/9M/r38bPEKf143Xz588N7s47s/PTy+ferb/d7fj/94Yf4AzicXfACaZ4AABBBQwAGfuVZfgdMdiKCCDFanH4TLHZjgggM0eByBGK4mIYUdotfXeiFWNiKJJhZEXoqOGaAhiR62eCGMeM1YQAEltpgQiDgGsCKHPjIEZIp2bchjjUUa9GKKI3LIZJPcBeXdfkNWSGVER8anI4NTbpled1hOuKOWYk70ZHlZhplmQ35dWZyZS76ZUZeyRVmnnRo9iFubfPIG259mghmoR+oZxpmePR76EZ5vAeqoSH7m9WWjk4a05lmMupkpVyg21aann4Kq3KWklipoVZKqutJkSRKR6SpMOBk666245qrrrrz26uuvwAYr7LDEFmvsscgmq+yyzDbr7LPQRivttNRWa+212Gar7bbcduvtt+CGK+645JZr7rnopqvuuuy26+678MYr77z01mvvvfjmq+++/Pbr778AByzwwAQXbPDBCCes8MIMN+zwwxBHLPHEFFds8cUYZ6zxxhx37PHHIIcscpMBAQAh+QQJCAAAACwAAAAApgCqAIL/////7r/5+PH/8sz/8L327tf07+AAAAAI/wABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJsyZNATgF2Nw5U4CBAQEG6ORJdCXOAQQIBAg6tKjTkUeTLp0q9KlVj0eRTt3K9KpXjAIGaOXKterXsxCjKiVL1izatwizrmXL1i3cu3Ln0q3b9C5atXsDL7Xr1ypgwYgJF+YpF7HjwX0X18RZAKnex4IVS4Z5GDNmzZuNhpXquXTX0C0bm14NGrVIypZXyz7tumTn2awj18Y6+jLu3Ls/qv5NvHXwiQIqkybO3Phxh1GZS9/q/HnC29OlV7dOcHj279u5J/+P/b08ZO4KsZsHrxu9+vXlw2/2Dr++/MLv65dPev9tfv3MJUWAWELhdBx9ABInIIE5tYdaXgkGOKBYDaIn0H8RIrYghTlZOBCGGbK1YYEGethdWGOFqOGEJDroIWzLqUjWiBWaeF1vMnJFY4c2LgRiffyJVQCPPTKEIIA7llhkQzBmmKSLS95IHpAsDklklGnhuN6TWFZ05G9cdnnReL7hFuQAVioppkU+TTlbmGtm9ONecMap0ZeCnZkmlHZ6qZxndfbZUZsx0hWooLy5OSOLDfKJqJwolnnooyFFutWklL7Wm4AT7pmpSmoxeuWnKaHIoZqkulRjqqy26uqrsMaDKuustNZq66245qrrrrz26uuvwAYr7LDEFmvsscgmq+yyzDbr7LPQRivttNRWa+212Gar7bbcduvtt+CGK+645JZr7rnopqvuuuy26+678MYr77z01mvvvfjmq+++/Pbr778AByzwwAQXbPDBCCes8MIMN+zwwxBHLPHEFFds8cU9BgQAIfkECQgAAAAsAAAAAKYAqgCB////AAAAAAAAAAAACP8AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodSrSo0aNIkypdyrSp06dQo0qdSrWq1atYs2rdyrWr169gw4odS7as2bNo06pdy7at27dw48qdS7eu3bt48+rdy7ev37+AAwseTLiw4cOIEytezLix48eQI0ueTLmy5cuYM2vezLmz58+gQ4seTbq06dOoU6tezbq169ewY8ueTbu27du4c+vezbu379/AgwsfTry48ePIkytfzry58+fQo0ufTr269evYs2vfzr279+/gw4sPH0++vPnz6NOrX8++fcSAADs=";
       const logoHtml = logoSrc ? `<img src="${escapeHtml(logoSrc)}" alt="EY">` : "<span>EY</span>";
-      root.innerHTML = `      <style>        #bom-smart-fill-panel {          position: fixed;          right: 18px;          bottom: 18px;          z-index: 2147483647;          width: min(520px, calc(100vw - 32px));          height: min(780px, calc(100vh - 32px));          min-width: 380px;          min-height: min(440px, calc(100vh - 32px));          max-width: calc(100vw - 16px);          max-height: calc(100vh - 16px);          background: #fff;          border: 1px solid rgba(0, 0, 0, .08);          border-radius: 18px;          box-shadow: 0 20px 54px rgba(16, 24, 40, .16);          color: rgba(0, 0, 0, .82);          font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;          display: flex;          flex-direction: column;          overflow: hidden;        }        #bom-smart-fill-panel .resize-grip { position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 2px; cursor: nwse-resize; touch-action: none; z-index: 4; color: rgba(0, 0, 0, .3); }        #bom-smart-fill-panel .resize-grip:hover { color: rgba(8, 127, 116, .8); }        #bom-smart-fill-panel .head,        #bom-smart-fill-panel .tools,        #bom-smart-fill-panel .paste-wrap,        #bom-smart-fill-panel .desc-bar,        #bom-smart-fill-panel .week-bar,        #bom-smart-fill-panel .eng-batch,        #bom-smart-fill-panel .field-check,        #bom-smart-fill-panel .notice-bar,        #bom-smart-fill-panel .poc-check { flex: 0 0 auto; }        #bom-smart-fill-panel .head {          display: flex;          align-items: flex-start;          gap: 12px;          padding: 14px 16px 10px;          cursor: move;          user-select: none;        }        #bom-smart-fill-panel .brand-logo {          width: 34px;          height: 34px;          border-radius: 10px;          background: #fff4e6;          display: flex;          align-items: center;          justify-content: center;          flex: 0 0 auto;          overflow: hidden;          border: .5px solid rgba(230, 126, 34, .16);        }        #bom-smart-fill-panel .brand-logo img {          width: 82%;          height: 82%;          object-fit: contain;          display: block;        }        #bom-smart-fill-panel .brand-logo span {          color: #2e2e38;          font-weight: 800;          font-size: 12px;        }        #bom-smart-fill-panel .title { flex: 1; min-width: 0; display: grid; gap: 2px; }        #bom-smart-fill-panel .title strong { font-size: 16px; font-weight: 600; line-height: 1.25; }        #bom-smart-fill-panel .title span { font-size: 12px; line-height: 1.45; color: rgba(0, 0, 0, .54); }        #bom-smart-fill-panel .close-btn {          width: 30px;          height: 30px;          border: 0;          border-radius: 10px;          background: rgba(0, 0, 0, .04);          color: rgba(0, 0, 0, .52);          font-size: 18px;          line-height: 1;        }        #bom-smart-fill-panel textarea {          display: none;        }        #bom-smart-fill-panel .tools {          position: relative;          display: flex;          gap: 10px;          padding: 0 16px 10px;        }        #bom-smart-fill-panel button {          min-height: 34px;          border: 1px solid rgba(0, 0, 0, .11);          background: #f7f7f7;          border-radius: 10px;          color: rgba(0, 0, 0, .82);          cursor: pointer;          font: inherit;          transition: transform .12s ease, background .12s ease, opacity .12s ease;        }        #bom-smart-fill-panel button:active { transform: scale(.98); }        #bom-smart-fill-panel button:disabled { cursor: default; opacity: .72; transform: none; }        #bom-smart-fill-panel .secondary-btn {          flex: 1;          height: 34px;          display: flex;          align-items: center;          justify-content: center;          gap: 7px;          font-size: 12px;          font-weight: 600;          line-height: 1;          white-space: nowrap;        }        #bom-smart-fill-panel .action-icon {          width: 18px;          height: 18px;          border-radius: 5px;          display: inline-flex;          align-items: center;          justify-content: center;          flex: 0 0 auto;        }        #bom-smart-fill-panel .excel-icon,        #bom-smart-fill-panel .data-icon { color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .icon-btn {          width: 34px;          flex: 0 0 34px;          display: flex;          align-items: center;          justify-content: center;          color: rgba(0, 0, 0, .52);        }        #bom-smart-fill-panel .paste-wrap { padding: 0 16px 12px; }        #bom-smart-fill-panel .week-bar { display: flex; flex-wrap: nowrap; gap: 6px; padding: 0 16px 10px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }        #bom-smart-fill-panel .week-bar > * { flex: 0 0 auto; }        #bom-smart-fill-panel .week-bar::-webkit-scrollbar { height: 6px; }        #bom-smart-fill-panel .week-bar::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .14); border-radius: 999px; }        #bom-smart-fill-panel .week-bar[hidden] { display: none; }        #bom-smart-fill-panel .week-info { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 3px 9px; border-radius: 8px; background: #f2f4f7; color: rgba(0, 0, 0, .55); font-size: 11px; white-space: nowrap; }        #bom-smart-fill-panel .week-info b { color: rgba(0, 0, 0, .78); font-weight: 600; }        #bom-smart-fill-panel .week-chip { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; min-height: 30px; padding: 4px 9px; border-radius: 8px; border: 1px solid rgba(0, 0, 0, .1); background: #fff; color: rgba(0, 0, 0, .7); font-size: 11px; line-height: 1.2; cursor: pointer; }        #bom-smart-fill-panel .week-chip small { color: rgba(0, 0, 0, .42); font-size: 10px; }        #bom-smart-fill-panel .week-chip.active { border-color: #087f74; background: #f0fdfa; color: #066a61; }        #bom-smart-fill-panel .week-chip.page::after { content: "当前页"; margin-left: 4px; padding: 0 4px; border-radius: 4px; background: #087f74; color: #fff; font-size: 9px; line-height: 13px; }        #bom-smart-fill-panel .week-chip.negative { border-color: rgba(180, 35, 24, .25); background: #fff6f5; }        #bom-smart-fill-panel .paste-zone {          width: 100%;          min-height: 84px;          border: 1.5px dashed rgba(0, 0, 0, .16);          border-radius: 14px;          padding: 14px 12px;          background: #fbfbfb;          color: rgba(0, 0, 0, .82);          outline: none;          display: flex;          flex-direction: column;          align-items: center;          justify-content: center;          gap: 6px;          text-align: center;          transition: background .15s ease, border-color .15s ease, transform .15s ease;        }        #bom-smart-fill-panel .paste-zone:focus,        #bom-smart-fill-panel .paste-zone--active {          background: rgba(243, 160, 76, .08);          border-color: #e58522;        }        #bom-smart-fill-panel .paste-zone .paste-icon {          width: 30px;          height: 30px;          border-radius: 9px;          background: transparent;          color: rgba(0, 0, 0, .46);          display: inline-flex;          align-items: center;          justify-content: center;        }        #bom-smart-fill-panel .paste-zone strong {          color: rgba(0, 0, 0, .84);          font-size: 13px;          font-weight: 600;        }        #bom-smart-fill-panel .paste-zone span {          color: rgba(0, 0, 0, .42);          font-size: 11px;        }        #bom-smart-fill-panel .paste-zone.has-data {          min-height: 64px;          padding: 14px 12px;        }        #bom-smart-fill-panel .paste-zone.has-data strong {          font-size: 13px;        }        #bom-smart-fill-panel .paste-zone.has-data > span:not(.paste-icon) {          display: none;        }        #bom-smart-fill-panel .paste-zone.has-data .paste-icon {          width: 26px;          height: 26px;          color: #37b63b;        }        #bom-smart-fill-panel textarea {          outline: none;        }        #bom-smart-fill-panel .preview-shell { flex: 1 1 auto; min-height: 0; padding: 0 16px 10px; overflow: hidden; display: flex; flex-direction: column; }        #bom-smart-fill-panel .preview-meta { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }        #bom-smart-fill-panel .status-badge { display: flex; align-items: center; gap: 6px; color: rgba(0, 0, 0, .52); font-size: 12px; min-height: 18px; }        #bom-smart-fill-panel .status-badge b { color: rgba(0, 0, 0, .82); font-weight: 600; }        #bom-smart-fill-panel .read-dot { width: 18px; height: 18px; border-radius: 999px; background: rgba(55, 182, 59, .18); color: #37b63b; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1; }        #bom-smart-fill-panel .status-badge--pop { animation: bomBadgePop .28s ease; }        #bom-smart-fill-panel .preview-label { color: rgba(0, 0, 0, .36); font-size: 11px; }        #bom-smart-fill-panel .preview { min-height: 180px; flex: 1 1 auto; overflow: hidden; display: flex; flex-direction: column; background: #fff; border: .5px solid rgba(0, 0, 0, .08); border-radius: 10px; }        #bom-smart-fill-panel .empty { color: rgba(0, 0, 0, .42); padding: 16px; font-size: 12px; }        #bom-smart-fill-panel .summary { flex: 0 0 auto; padding: 9px 10px 8px; border-bottom: .5px solid rgba(0, 0, 0, .06); background: #f8fafc; }        #bom-smart-fill-panel .summary-title { margin-bottom: 6px; color: rgba(0, 0, 0, .58); font-size: 10.5px; font-weight: 600; }        #bom-smart-fill-panel .summary-equation { display: grid; grid-template-columns: minmax(48px, 1.1fr) 8px minmax(44px, 1fr) 8px minmax(40px, .9fr) 8px minmax(38px, .85fr) 8px minmax(38px, .85fr) 8px minmax(38px, .85fr); gap: 2px; align-items: stretch; }        #bom-smart-fill-panel .summary-card { min-width: 0; min-height: 34px; padding: 5px 6px; border: .5px solid rgba(0, 0, 0, .08); border-radius: 7px; background: #fff; }        #bom-smart-fill-panel .summary-card--total { border-color: rgba(8, 127, 116, .24); background: #f0fdfa; }        #bom-smart-fill-panel .summary-card span { display: block; color: rgba(0, 0, 0, .46); font-size: 9.5px; line-height: 1.15; }        #bom-smart-fill-panel .summary-card strong { display: block; margin-top: 2px; color: rgba(0, 0, 0, .82); font-size: 12px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }        #bom-smart-fill-panel .summary-card--total strong { color: #087f74; }        #bom-smart-fill-panel .summary-op { display: inline-flex; align-items: center; justify-content: center; color: #087f74; font-size: 12px; font-weight: 800; line-height: 1; }        #bom-smart-fill-panel .table-scroll { min-height: 120px; flex: 1 1 auto; overflow: auto; }        #bom-smart-fill-panel .table-caption { display: none; }        #bom-smart-fill-panel table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 11.5px; }        #bom-smart-fill-panel th, #bom-smart-fill-panel td { border-bottom: .5px solid rgba(0, 0, 0, .06); padding: 7px 8px; text-align: left; white-space: nowrap; }        #bom-smart-fill-panel th { background: rgba(0, 0, 0, .06); position: sticky; top: 0; color: rgba(0, 0, 0, .52); font-weight: 500; }        #bom-smart-fill-panel tbody tr:nth-child(even) { background: rgba(0, 0, 0, .03); }        #bom-smart-fill-panel .raw-table td { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }        #bom-smart-fill-panel .row-index { width: 38px; color: rgba(0, 0, 0, .52); text-align: right; }        #bom-smart-fill-panel .bottom { flex: 0 0 auto; padding: 12px 16px 14px; border-top: .5px solid rgba(0, 0, 0, .06); }        #bom-smart-fill-panel .fill-button { width: 100%; height: 40px; border: 0; border-radius: 10px; background: #087f74; color: #fff; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 8px 18px rgba(8, 127, 116, .22); }        #bom-smart-fill-panel .fill-button:hover:not(:disabled) { background: #066a61; }        #bom-smart-fill-panel .fill-button.success { background: #087f74; box-shadow: 0 8px 18px rgba(8, 127, 116, .18); }        #bom-smart-fill-panel .fill-button.error { background: #e65c53; }        #bom-smart-fill-panel .spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 999px; animation: bomSpin .75s linear infinite; }        #bom-smart-fill-panel .status { min-height: 18px; margin-top: 8px; color: rgba(0, 0, 0, .42); font-size: 10.5px; text-align: center; white-space: pre-wrap; }        #bom-smart-fill-panel .ok { color: #067647; }        #bom-smart-fill-panel .warn { color: #b54708; }        #bom-smart-fill-panel .error { color: #b42318; }        #bom-smart-fill-panel .footer { color: rgba(0, 0, 0, .36); font-size: 10.5px; text-align: right; }        #bom-smart-fill-panel .footer a { color: #2563eb; text-decoration: none; }        #bom-smart-fill-panel .footer a:hover { text-decoration: underline; }        #bom-smart-fill-panel .desc-bar { display: grid; gap: 6px; padding: 0 16px 10px; }
-        #bom-smart-fill-panel .desc-bar[hidden] { display: none; }
-        #bom-smart-fill-panel .desc-bar-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: rgba(0, 0, 0, .78); }
-        #bom-smart-fill-panel .desc-bar-head b { font-weight: 600; white-space: nowrap; }
-        #bom-smart-fill-panel .desc-bar-scope { flex: 1; min-width: 0; font-size: 10.5px; color: rgba(0, 0, 0, .5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        #bom-smart-fill-panel .desc-bar-row { display: flex; gap: 6px; align-items: center; }
-        #bom-smart-fill-panel .desc-bar select { flex: 0 0 auto; min-height: 30px; border: 1px solid rgba(0, 0, 0, .14); border-radius: 7px; font: inherit; font-size: 11.5px; background: #fff; color: rgba(0, 0, 0, .78); padding: 0 4px; }
-        #bom-smart-fill-panel .desc-bar input { flex: 1; min-width: 0; min-height: 30px; border: 1px solid rgba(0, 0, 0, .14); border-radius: 7px; padding: 0 8px; font: inherit; font-size: 11.5px; background: #fff; color: rgba(0, 0, 0, .78); }
-        #bom-smart-fill-panel .desc-bar.uniform .desc-from, #bom-smart-fill-panel .desc-bar.uniform .desc-arrow { display: none; }
-        #bom-smart-fill-panel .desc-arrow { flex: 0 0 auto; color: rgba(0, 0, 0, .42); font-size: 11px; }
-        #bom-smart-fill-panel .target-desc { margin-top: 4px; padding: 3px 7px; border-radius: 6px; background: #fff7ed; color: #9a3412; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        #bom-smart-fill-panel .eng-batch { display: none; padding: 0 18px 12px; }        #bom-smart-fill-panel .eng-batch.open { display: block; }        #bom-smart-fill-panel .eng-batch-head { display: flex; flex-direction: column; gap: 1px; margin-bottom: 6px; }        #bom-smart-fill-panel .eng-batch-head strong { font-size: 12px; color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .eng-batch-head span { font-size: 10.5px; color: rgba(0, 0, 0, .42); }        #bom-smart-fill-panel .eng-batch-input { display: block; width: 100%; min-height: 64px; max-height: 160px; resize: vertical; border: 1px solid rgba(0, 0, 0, .14); border-radius: 8px; padding: 8px; font: inherit; font-size: 12px; background: #fff; color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .eng-batch-actions { display: flex; gap: 8px; margin-top: 6px; }        #bom-smart-fill-panel .eng-batch-status { margin-top: 6px; font-size: 10.5px; color: rgba(0, 0, 0, .5); white-space: pre-wrap; }        @keyframes bomSpin { to { transform: rotate(360deg); } }        @keyframes bomBadgePop { 0% { transform: scale(.96); } 60% { transform: scale(1.04); } 100% { transform: scale(1); } }      </style>      <div class="head">        <div class="brand-logo">${logoHtml}</div>        <div class="title">          <strong>Timesheet Copilot</strong>          <span>用 Excel 批量填写 Timesheet ${APP_VERSION}</span>        </div>        <button class="close-btn" type="button" data-action="close" aria-label="关闭">×</button>      </div>      <div class="tools">        <button class="secondary-btn" type="button" data-action="rollforward">          <span class="action-icon data-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></span>          <span>沿用上周</span>        </button>        <button class="secondary-btn" type="button" data-action="template">          <span class="action-icon excel-icon" aria-hidden="true">            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"></path><path d="m7.5 9.5 4.5 4.5 4.5-4.5"></path><path d="M5 18.5h14"></path><path d="M5 20.5h14"></path></svg>          </span>          <span>下载模板</span>        </button>        <button class="icon-btn" type="button" data-action="undo" title="撤销上次填写" aria-label="撤销上次填写">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>        </button>        <button class="icon-btn" type="button" data-action="reset" title="强制重置本周（恢复到本次会话修改前）" aria-label="强制重置本周">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 1 3.5 7.1"></path><path d="M3 21v-6h6"></path></svg>        </button>        <button class="icon-btn" type="button" data-action="engBatch" title="批量添加项目（编号）" aria-label="批量添加项目">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>        </button>      </div>      <div class="paste-wrap">        <div class="paste-zone" tabindex="0">          <span class="paste-icon" aria-hidden="true">            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H7.5A2.5 2.5 0 0 0 5 6.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6.5A2.5 2.5 0 0 0 16.5 4H15"></path><path d="M9 4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6H9z"></path><path d="M8.5 11h7"></path><path d="M8.5 15h5"></path></svg>          </span>          <strong>粘贴 Excel 数据</strong>          <span>复制后返回本页，或按 Ctrl+V</span>        </div>      </div>      <div class="desc-bar" hidden>
-        <div class="desc-bar-head"><b>按通知改描述</b><span class="desc-bar-scope">粘贴宽表后填规则，自动改写宽表</span></div>
-        <div class="desc-bar-row">
-          <select class="desc-mode" aria-label="修改方式"><option value="replace">查找替换</option><option value="uniform">统一改成</option></select>
-          <input class="desc-from" placeholder="旧文字" spellcheck="false">
-          <span class="desc-arrow">→</span>
-          <input class="desc-to" placeholder="新文字" spellcheck="false">
+
+      root.setAttribute("role", "region");
+      root.setAttribute("aria-label", "Timesheet Copilot 工时助手");
+      root.innerHTML = `
+        <style>
+          #bom-smart-fill-panel {
+            --ink:#172f36; --sub:#536870; --line:#d8e4e4; --soft:#f3f8f7; --teal:#066c63; --wash:#e3f5f0;
+            --amber:#884906; --sand:#fff6e7; --red:#9d331f; --blush:#fff2ef; --pad:19px;
+            position:fixed; z-index:2147483644; right:16px; bottom:16px; width:min(520px,100vw - 24px); height:min(800px,100dvh - 32px);
+            display:flex; flex-direction:column; overflow:hidden; isolation:isolate; container:copilot / inline-size;
+            font:13px/1.55 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+            font-variant-numeric:tabular-nums; color:var(--ink); background:white; text-align:left; letter-spacing:normal;
+            border:1px solid #c8d9da; border-radius:17px; box-shadow:0 12px 42px #193e4321,0 2px 5px #193e430a;
+          }
+          #bom-smart-fill-panel, #bom-smart-fill-panel * { box-sizing:border-box; }
+          #bom-smart-fill-panel [hidden] { display:none!important; }
+          #bom-smart-fill-panel button, #bom-smart-fill-panel select, #bom-smart-fill-panel textarea, #bom-smart-fill-panel input {
+            font:inherit; letter-spacing:inherit; line-height:1.4; color:inherit; background:white; margin:0; padding:6px 9px;
+            border:1px solid #c5d6d6; border-radius:7px; min-width:0; max-width:100%; min-height:32px; box-shadow:none;
+          }
+          #bom-smart-fill-panel button, #bom-smart-fill-panel summary, #bom-smart-fill-panel select, #bom-smart-fill-panel input[type=checkbox], #bom-smart-fill-panel input[type=radio] { cursor:pointer; }
+          #bom-smart-fill-panel button { font-weight:600; color:var(--teal); white-space:normal; }
+          #bom-smart-fill-panel a { color:var(--teal); text-decoration:underline; }
+          #bom-smart-fill-panel button:hover:not(:disabled), #bom-smart-fill-panel summary:hover { background:var(--soft); color:var(--teal); }
+          #bom-smart-fill-panel :is(button,input,select,textarea,summary,a):focus-visible { outline:2px solid #09887e; outline-offset:1px; }
+          #bom-smart-fill-panel button:disabled { cursor:default; opacity:.55; }
+          #bom-smart-fill-panel input[type=checkbox], #bom-smart-fill-panel input[type=radio] { width:16px; height:16px; padding:0; margin:0; min-height:0; accent-color:var(--teal); flex:none; }
+          #bom-smart-fill-panel small, #bom-smart-fill-panel .muted { font-size:12px; color:var(--sub); font-weight:400; }
+          #bom-smart-fill-panel code { font-family:Consolas,monospace; font-size:12px; }
+          #bom-smart-fill-panel strong, #bom-smart-fill-panel b { font-weight:650; }
+          #bom-smart-fill-panel .bar, #bom-smart-fill-panel .brand, #bom-smart-fill-panel .tools, #bom-smart-fill-panel .view-switch, #bom-smart-fill-panel .buttons, #bom-smart-fill-panel .source-line, #bom-smart-fill-panel .clipboard-choice, #bom-smart-fill-panel .ts-row-head,
+          #bom-smart-fill-panel .rule, #bom-smart-fill-panel .wizard-head, #bom-smart-fill-panel .notice-row, #bom-smart-fill-panel .line, #bom-smart-fill-panel .auto-clip { display:flex; align-items:center; gap:8px; min-width:0; }
+          #bom-smart-fill-panel .bar, #bom-smart-fill-panel .wizard-head { justify-content:space-between; }
+          #bom-smart-fill-panel .head, #bom-smart-fill-panel .bottom { flex:none; background:white; z-index:2; }
+          #bom-smart-fill-panel .head { border-bottom:1px solid var(--line); padding:13px var(--pad) 11px; touch-action:none; cursor:move; user-select:none; }
+          #bom-smart-fill-panel .brand { font-size:16px; letter-spacing:-.25px; }
+          #bom-smart-fill-panel .brand img, #bom-smart-fill-panel .reopen img { display:block; width:31px; height:31px; object-fit:contain; background:white; border:1px solid #e2e8e9; border-radius:7px; }
+          #bom-smart-fill-panel .status-badge { flex:none; border-radius:5px; background:var(--wash); color:var(--teal); font-weight:600; font-size:12px; padding:4px 8px; }
+          #bom-smart-fill-panel .status-badge.warn, #bom-smart-fill-panel .note.warn { background:var(--sand); color:var(--amber); }
+          #bom-smart-fill-panel .status-badge.error, #bom-smart-fill-panel .note.error, #bom-smart-fill-panel .sys-errors, #bom-smart-fill-panel .row-error { background:var(--blush); color:var(--red); }
+          #bom-smart-fill-panel .tools { position:relative; margin-left:auto; gap:1px; }
+          #bom-smart-fill-panel .tools>button, #bom-smart-fill-panel .clear-link, #bom-smart-fill-panel .link, #bom-smart-fill-panel .tools-menu button { border:0; color:var(--sub); padding:5px 8px; }
+          #bom-smart-fill-panel .tools>button[aria-label="更多"] { font:bold 20px/1 "Segoe UI",sans-serif; min-width:34px; }
+          #bom-smart-fill-panel .tools-menu {
+            position:absolute; top:38px; right:0; z-index:3; width:219px; padding:5px; border-radius:11px; box-shadow:0 8px 32px #152d3c22;
+            border:1px solid var(--line); background:white; overflow:auto; max-height:calc(100dvh - 125px);
+          }
+          #bom-smart-fill-panel .tools-menu button, #bom-smart-fill-panel .auto-clip { width:100%; padding:9px 12px; text-align:left; color:var(--ink); cursor:pointer; }
+          #bom-smart-fill-panel .tools-menu a { display:block; padding:8px 12px; }
+          #bom-smart-fill-panel .auto-clip { border-block:1px solid var(--line); }
+          #bom-smart-fill-panel .week-row { margin-top:8px; }
+          #bom-smart-fill-panel .week-date { font-size:14px; }
+          #bom-smart-fill-panel .view-switch { gap:1px; padding:3px; border-radius:8px; background:#eef3f3; }
+          #bom-smart-fill-panel .view-switch button { color:var(--sub); border:none; border-radius:6px; background:transparent; min-height:27px; font-size:12px; padding:4px 9px; }
+          #bom-smart-fill-panel .view-switch button[aria-pressed=true] { color:var(--teal); background:white; box-shadow:0 1px 3px #182d311a; }
+          #bom-smart-fill-panel .work { display:flex; flex:1; min-height:0; overflow:hidden; }
+          #bom-smart-fill-panel .main-col, #bom-smart-fill-panel .history-box { min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; padding:0 var(--pad) 17px; scrollbar-width:thin; overflow-wrap:anywhere; }
+          #bom-smart-fill-panel .main-col { flex:1; }
+          #bom-smart-fill-panel .history-box { width:36%; max-width:365px; padding-top:15px; border-right:1px solid var(--line); background:#f8fbfa; }
+          #bom-smart-fill-panel .bottom { padding:10px var(--pad) 16px; border-top:1px solid var(--line); }
+          #bom-smart-fill-panel .status { max-height:min(78px,13vh); overflow:auto; color:var(--sub); margin-bottom:8px; white-space:pre-line; overflow-wrap:anywhere; }
+          #bom-smart-fill-panel .status:empty, #bom-smart-fill-panel .week-bar:empty, #bom-smart-fill-panel .queue:empty { display:none; }
+          #bom-smart-fill-panel .status.ok, #bom-smart-fill-panel .ok, #bom-smart-fill-panel .teal { color:var(--teal); }
+          #bom-smart-fill-panel .status.warn, #bom-smart-fill-panel .warn { color:var(--amber); }
+          #bom-smart-fill-panel .status.error, #bom-smart-fill-panel .error { color:var(--red); }
+          #bom-smart-fill-panel .fill-button, #bom-smart-fill-panel .alternate { padding:10px 14px; font-size:14px; border-radius:9px; min-height:44px; }
+          #bom-smart-fill-panel .fill-button { flex:1; color:white; background:var(--teal); border-color:var(--teal); }
+          #bom-smart-fill-panel .fill-button:hover:not(:disabled) { background:#035850; color:white; }
+          #bom-smart-fill-panel .fill-button:disabled { background:#eef3f3; border-color:#e1eaea; color:#5d7175; opacity:1; }
+          #bom-smart-fill-panel .grip { position:absolute; right:3px; bottom:3px; width:14px; height:14px; z-index:3; cursor:nwse-resize; touch-action:none;
+            background:linear-gradient(135deg,transparent 43%,#b4c6c6 44% 50%,transparent 51% 60%,#b4c6c6 61% 67%,transparent 68%); }
+          #bom-smart-fill-panel .paste-zone { width:100%; min-height:151px; margin:20px 0 12px; border:1px dashed #8abcb4; background:#f5fbf9; font-size:16px; }
+          #bom-smart-fill-panel .paste-zone small, #bom-smart-fill-panel .start-options small { display:block; margin-top:5px; }
+          #bom-smart-fill-panel .paste-zone kbd { padding:2px 5px; border:1px solid #aecdc7; border-radius:4px; background:white; font:12px "Segoe UI"; }
+          #bom-smart-fill-panel .start-options { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:20px; }
+          #bom-smart-fill-panel .start-options button { min-height:82px; text-align:left; padding:10px 14px; color:var(--ink); font-size:14px; }
+          #bom-smart-fill-panel .compact .paste-zone { background:white; color:var(--sub); font-size:12px; font-weight:500; min-height:28px; margin:0; padding:0; border:none; text-align:left; }
+          #bom-smart-fill-panel .compact .source-line { margin-top:6px; }
+          #bom-smart-fill-panel .clear-link { flex:none; color:var(--teal); font-size:12px; }
+          #bom-smart-fill-panel .week-bar { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin:5px 0 10px; }
+          #bom-smart-fill-panel .week-bar button { font-size:12px; padding:4px 8px; }
+          #bom-smart-fill-panel button.current { background:var(--wash); border-color:#81b7af; }
+          #bom-smart-fill-panel .totals { display:flex; justify-content:space-between; align-items:center; margin:10px 0 13px; gap:10px; }
+          #bom-smart-fill-panel .totals .value { color:var(--teal); font-size:34px; line-height:1.15; letter-spacing:-.7px; margin-top:3px; font-weight:680; }
+          #bom-smart-fill-panel .totals .unit { color:var(--teal); font-size:15px; font-weight:600; margin-left:5px; }
+          #bom-smart-fill-panel .impact { text-align:right; line-height:1.8; }
+          #bom-smart-fill-panel .sheet { width:100%; table-layout:fixed; border-radius:9px; border:1px solid #d4e1e1; border-spacing:0; border-collapse:separate; overflow:hidden; font-size:13px; color:var(--ink); background:white; }
+          #bom-smart-fill-panel .sheet th, #bom-smart-fill-panel .sheet td { text-align:center; padding:10px 0; vertical-align:middle; line-height:1.4; font-weight:500; border:0; white-space:nowrap; }
+          #bom-smart-fill-panel .sheet tr>*:first-child { text-align:left; padding-left:10px; width:24%; white-space:normal; }
+          #bom-smart-fill-panel .sheet tr>*:last-child { font-weight:700; width:10%; }
+          #bom-smart-fill-panel .sheet thead th { font-size:12px; font-weight:500; padding:8px 0; color:var(--sub); background:#f3f7f6; }
+          #bom-smart-fill-panel .sheet thead small { display:block; font-size:11px; }
+          #bom-smart-fill-panel .sheet tbody tr>*, #bom-smart-fill-panel .sheet tfoot th, #bom-smart-fill-panel .sheet tfoot td { border-top:1px solid #dfe9e8; }
+          #bom-smart-fill-panel .sheet tbody th { padding-right:5px; }
+          #bom-smart-fill-panel .sheet th strong { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+          #bom-smart-fill-panel .sheet th code { font-size:11px; color:var(--sub); display:block; margin-top:2px; }
+          #bom-smart-fill-panel .sheet td.blank { color:#879b9e; }
+          #bom-smart-fill-panel .sheet tfoot :is(td,th) { color:#04594f; background:#ebf7f2; font-weight:700; padding-block:11px; }
+          #bom-smart-fill-panel .sheet .changed { color:#05675d; font-weight:700; background:#e8f6f2; }
+          #bom-smart-fill-panel .sheet .less { color:var(--amber); background:var(--sand); }
+          #bom-smart-fill-panel .sheet+details { margin-top:12px; }
+          #bom-smart-fill-panel .desc-bar.active summary span { color:var(--teal); font-weight:600; }
+          #bom-smart-fill-panel .note, #bom-smart-fill-panel .eng-batch, #bom-smart-fill-panel .sys-errors, #bom-smart-fill-panel .clipboard-choice, #bom-smart-fill-panel .field-check { margin:12px 0; padding:10px 12px; background:var(--soft); border-radius:8px; }
+          #bom-smart-fill-panel .note>strong { display:block; margin-bottom:2px; }
+          #bom-smart-fill-panel details { border-top:1px solid var(--line); }
+          #bom-smart-fill-panel summary { line-height:1.45; font-weight:600; padding:12px 0; color:var(--ink); }
+          #bom-smart-fill-panel summary span { margin-left:6px; color:var(--sub); font-size:12px; font-weight:500; }
+          #bom-smart-fill-panel details[open] { padding-bottom:10px; }
+          #bom-smart-fill-panel .detail, #bom-smart-fill-panel .target-item, #bom-smart-fill-panel .ts-row, #bom-smart-fill-panel .field-issue, #bom-smart-fill-panel .poc-issue { margin-bottom:8px; border-bottom:1px solid var(--line); padding:7px 0 11px; }
+          #bom-smart-fill-panel .detail:last-child, #bom-smart-fill-panel .target-item:last-child, #bom-smart-fill-panel .ts-row:last-child, #bom-smart-fill-panel .field-issue:last-child, #bom-smart-fill-panel .poc-issue:last-child { border-bottom:0; }
+          #bom-smart-fill-panel .line { gap:9px; padding:6px 0; cursor:pointer; }
+          #bom-smart-fill-panel .line>span:first-of-type, #bom-smart-fill-panel .grow, #bom-smart-fill-panel .notice-text, #bom-smart-fill-panel .clipboard-choice span { flex:1; min-width:0; }
+          #bom-smart-fill-panel .line small { display:block; }
+          #bom-smart-fill-panel .line strong { flex:none; }
+          #bom-smart-fill-panel .rule input { flex:1; width:20%; }
+          #bom-smart-fill-panel .uniform .desc-from { display:none; }
+          #bom-smart-fill-panel .conflict { border:1px solid #e9cb9b; margin:10px 0; padding:10px 12px; border-radius:9px; min-width:0; }
+          #bom-smart-fill-panel .conflict legend { font-weight:600; color:var(--amber); max-width:100%; }
+          #bom-smart-fill-panel .conflict label, #bom-smart-fill-panel .copy-line { padding:8px 0; }
+          #bom-smart-fill-panel .conflict label+label, #bom-smart-fill-panel .copy-line+.copy-line { border-top:1px solid var(--line); }
+          #bom-smart-fill-panel .ts-row-head { margin-bottom:10px; }
+          #bom-smart-fill-panel .ts-row-total { color:var(--teal); font-weight:700; font-size:16px; }
+          #bom-smart-fill-panel .ts-row-state { flex:1; color:var(--sub); font-size:12px; }
+          #bom-smart-fill-panel .row-error { padding:10px; border-radius:8px; }
+          #bom-smart-fill-panel .ts-grid { display:grid; grid-template-columns:1fr 1fr; gap:7px 10px; margin-top:9px; }
+          #bom-smart-fill-panel .ts-grid .wide { grid-column:1/-1; }
+          #bom-smart-fill-panel .ts-grid label, #bom-smart-fill-panel .ts-days label { min-width:0; color:var(--sub); font-size:12px; display:block; }
+          #bom-smart-fill-panel .ts-grid :is(input,select), #bom-smart-fill-panel .ts-days input, #bom-smart-fill-panel .eng-batch textarea, #bom-smart-fill-panel .field-issue select, #bom-smart-fill-panel .hist-nav select { width:100%; color:var(--ink); margin-top:3px; font-size:13px; }
+          #bom-smart-fill-panel .ts-days { display:grid; grid-template-columns:repeat(7,1fr); gap:5px; margin:9px 0 2px; }
+          #bom-smart-fill-panel .ts-days label, #bom-smart-fill-panel .ts-days input { text-align:center; padding-inline:0; }
+          #bom-smart-fill-panel .row-deleted .ts-grid, #bom-smart-fill-panel .row-deleted .ts-days { display:none; }
+          #bom-smart-fill-panel .eng-batch-status, #bom-smart-fill-panel .sys-error-actions, #bom-smart-fill-panel .hist-nav .bar, #bom-smart-fill-panel .queue { margin:10px 0; }
+          #bom-smart-fill-panel .eng-batch textarea { resize:vertical; }
+          #bom-smart-fill-panel .sys-error-meta { color:var(--sub); font-size:12px; }
+          #bom-smart-fill-panel .wizard-chip { display:block; width:100%; margin:8px 0; text-align:left; padding:10px; font-weight:500; color:var(--ink); }
+          #bom-smart-fill-panel .wizard-chip.saved { color:#086354; }
+          #bom-smart-fill-panel .wizard-pre { display:block; padding-top:3px; font-size:12px; }
+          #bom-smart-fill-panel [data-autorun] { margin:6px 0; width:100%; }
+          #bom-smart-fill-panel .hist-nav { padding-top:12px; border-top:1px solid var(--line); }
+          #bom-smart-fill-panel .notice-row { padding:10px 0; }
+          #bom-smart-fill-panel .tutorial { position:absolute; inset:0; padding:14px; background:#14383e3d; z-index:5; display:grid; place-items:center; }
+          #bom-smart-fill-panel .tutorial-card { background:white; border-radius:12px; padding:18px; max-height:100%; overflow:auto; min-height:0; }
+          #bom-smart-fill-panel .tutorial-card p { margin:12px 0 0; line-height:1.75; }
+          #bom-smart-fill-panel .reopen { display:none; }
+          #bom-smart-fill-panel.folded { inset:auto 12px 12px auto!important; width:auto!important; height:auto!important; border-radius:12px; }
+          #bom-smart-fill-panel.folded>:not(.reopen) { display:none!important; }
+          #bom-smart-fill-panel.folded .reopen { display:flex; gap:7px; align-items:center; padding:7px 11px; border:0; }
+          #bom-smart-fill-panel.folded { container-type:normal; }
+          @container copilot (max-width:760px) {
+            #bom-smart-fill-panel.two-col .work { display:block; overflow:auto; }
+            #bom-smart-fill-panel.two-col .history-box { width:100%; max-width:none; border:0; border-bottom:1px solid var(--line); }
+            #bom-smart-fill-panel.two-col .main-col, #bom-smart-fill-panel.two-col .history-box { overflow:visible; }
+          }
+          @container copilot (max-width:469px) {
+            #bom-smart-fill-panel :is(.head,.main-col,.bottom) { --pad:12px; }
+            #bom-smart-fill-panel .brand strong { font-size:14px; }
+            #bom-smart-fill-panel .tools>button { padding-inline:5px; font-size:12px; }
+            #bom-smart-fill-panel .week-date { font-size:12px; }
+            #bom-smart-fill-panel .sheet { font-size:12px; }
+            #bom-smart-fill-panel .sheet tr>*:first-child { padding-left:5px; width:22%; }
+            #bom-smart-fill-panel .sheet code { overflow-wrap:anywhere; }
+            #bom-smart-fill-panel .view-switch button { padding-inline:5px; }
+            #bom-smart-fill-panel .bar { gap:4px; }
+          }
+          @container copilot (max-width:385px) {
+            #bom-smart-fill-panel .brand img { display:none; }
+            #bom-smart-fill-panel .brand strong { max-width:78px; line-height:1.15; }
+            #bom-smart-fill-panel .week-row, #bom-smart-fill-panel .rule { flex-wrap:wrap; }
+            #bom-smart-fill-panel .sheet, #bom-smart-fill-panel .sheet thead th { font-size:11px; }
+            #bom-smart-fill-panel .ts-days { gap:3px; }
+            #bom-smart-fill-panel .buttons button { padding-inline:6px; font-size:13px; }
+          }
+          @media (max-height:650px) {
+            #bom-smart-fill-panel .head { padding-block:8px; }
+            #bom-smart-fill-panel .week-row { margin-top:3px; }
+            #bom-smart-fill-panel .bottom { padding-block:7px 11px; }
+            #bom-smart-fill-panel .sheet tbody :is(td,th) { padding-block:7px; }
+            #bom-smart-fill-panel .totals { margin:5px 0 8px; }
+            #bom-smart-fill-panel .totals .value { font-size:28px; }
+          }
+          @media (prefers-reduced-motion:reduce) { #bom-smart-fill-panel .brand img, #bom-smart-fill-panel .reopen img { display:none; } }
+
+        </style>
+        <button class="reopen" data-action="expand" type="button" aria-label="展开工时助手">${logoHtml}<span>工时助手</span></button>
+        <div class="head">
+          <div class="bar">
+            <div class="brand" title="Timesheet Copilot ${APP_VERSION}">${logoHtml}<strong>Timesheet Copilot</strong></div>
+            <span class="status-badge">读取中</span>
+            <div class="tools">
+              <button type="button" data-action="undo" title="撤销本周上次修改" disabled>撤销</button>
+              <button type="button" data-action="more" aria-label="更多" aria-expanded="false" title="更多工具">···</button>
+              <button type="button" data-action="fold" title="收起侧栏，返回 TIM">收起</button>
+              <div class="tools-menu" hidden>
+                <button type="button" data-menu-action="history">批量修改工时 / 切换周</button>
+                <button type="button" data-menu-action="template">下载 Excel 模板</button>
+                <button type="button" data-menu-action="engBatch">批量加项目</button>
+                <button type="button" data-menu-action="reset">恢复本周初始数据</button>
+                <label class="auto-clip"><input type="checkbox" data-action="autoClip">自动识别剪贴板</label>
+                <button type="button" data-menu-action="tutorial">使用教程</button>
+                <button type="button" data-menu-action="update">检查更新 <small>${APP_VERSION}</small></button>
+                <a href="https://teams.microsoft.com/l/chat/0/0?users=Yu.Xuan.Mao@cn.ey.com" target="_blank" rel="noopener noreferrer">联系开发者</a>
+              </div>
+            </div>
+          </div>
+          <div class="bar week-row">
+            <strong class="week-date">等待 TIM 工时表</strong>
+            <div class="view-switch" role="group" aria-label="切换工时视图">
+              <button type="button" data-view="plan">填报预览</button>
+              <button type="button" data-view="rows">本周全部行</button>
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="week-bar" hidden></div>      <textarea spellcheck="false"></textarea>      <div class="eng-batch">        <div class="eng-batch-head"><strong>批量添加项目</strong><span>调用 TIM 自己的 Add Engagement，不提交工时</span></div>        <textarea class="eng-batch-input" spellcheck="false" placeholder="粘贴项目编号：一行一个，也支持逗号/空格分隔"></textarea>        <div class="eng-batch-actions">          <button class="secondary-btn" type="button" data-action="engAdd">加入项目清单</button>          <button class="secondary-btn" type="button" data-action="engClear">清空</button>        </div>        <div class="eng-batch-status"></div>      </div>      <div class="preview-shell">        <div class="preview-meta">          <div class="status-badge"><span>等待 Excel 数据</span></div>          <span class="preview-label">预览</span>        </div>        <div class="preview"></div>      </div>      <div class="bottom">        <button class="fill-button" type="button" data-action="fill">          <span>一键填入 Timesheet 网页</span>        </button>        <div class="status"></div>        <div class="footer">遇到问题？<a href="https://teams.microsoft.com/l/chat/0/0?users=Yu.Xuan.Mao@cn.ey.com" target="_blank" rel="noopener noreferrer">联系开发者</a></div>      </div>      <div class="resize-grip" title="拖动调整面板大小" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M9 3 3 9"></path><path d="M9 6.5 6.5 9"></path></svg></div>    `;
-      root.insertAdjacentHTML("beforeend", `<style>
-        #bom-smart-fill-panel .field-check { padding: 0 16px 10px; max-height: 198px; overflow: auto; }
-        #bom-smart-fill-panel .field-check[hidden] { display: none; }
-        #bom-smart-fill-panel .field-check-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: rgba(0, 0, 0, .78); }
-        #bom-smart-fill-panel .field-check-head b { font-weight: 600; white-space: nowrap; }
-        #bom-smart-fill-panel .field-check-state { flex: 1; min-width: 0; font-size: 11px; color: rgba(0, 0, 0, .52); }
-        #bom-smart-fill-panel .field-check-state.ok { color: #067647; }
-        #bom-smart-fill-panel .field-check-state.warn { color: #b54708; }
-        #bom-smart-fill-panel .field-check-state.error { color: #b42318; }
-        #bom-smart-fill-panel .field-check-head button { min-height: 26px; padding: 0 10px; font-size: 11px; border-radius: 8px; white-space: nowrap; }
-        #bom-smart-fill-panel .field-issue { border: .5px solid rgba(0, 0, 0, .09); border-radius: 8px; padding: 6px 8px; margin-bottom: 6px; background: #fff; }
-        #bom-smart-fill-panel .field-issue-head { font-size: 11.5px; color: rgba(0, 0, 0, .78); margin-bottom: 4px; }
-        #bom-smart-fill-panel .field-issue-head code { background: #fff4e6; border-radius: 4px; padding: 0 4px; font-size: 11px; color: #9a3412; word-break: break-all; }
-        #bom-smart-fill-panel .field-issue-body { display: flex; gap: 6px; align-items: center; }
-        #bom-smart-fill-panel .field-issue select { flex: 1; min-width: 0; min-height: 28px; border: 1px solid rgba(0, 0, 0, .14); border-radius: 7px; font: inherit; font-size: 11.5px; background: #fff; color: rgba(0, 0, 0, .78); }
-        #bom-smart-fill-panel .field-issue-note { color: rgba(0, 0, 0, .5); font-size: 10.5px; line-height: 1.4; }
-        #bom-smart-fill-panel .field-issue-note.strong { color: #b42318; }
-        #bom-smart-fill-panel .target-list { display: grid; gap: 6px; padding: 6px; }
-        #bom-smart-fill-panel .target-item { border: .5px solid rgba(0, 0, 0, .09); border-radius: 8px; padding: 6px 8px; background: #fff; }
-        #bom-smart-fill-panel .target-item.changed { border-color: rgba(8, 127, 116, .4); background: #f0fdfa; }
-        #bom-smart-fill-panel .target-line { display: flex; align-items: center; gap: 8px; }
-        #bom-smart-fill-panel .target-hours { min-width: 54px; font-weight: 700; color: #087f74; font-size: 12px; }
-        #bom-smart-fill-panel .target-hours.negative { color: #b42318; }
-        #bom-smart-fill-panel .target-name { flex: 1; min-width: 0; font-size: 11.5px; color: rgba(0, 0, 0, .78); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        #bom-smart-fill-panel .target-name code { background: #f2f4f7; border-radius: 4px; padding: 0 3px; }
-        #bom-smart-fill-panel .target-days { color: rgba(0, 0, 0, .5); font-size: 10.5px; white-space: nowrap; }
-        #bom-smart-fill-panel .target-line button { min-height: 26px; padding: 0 10px; border-radius: 7px; font-size: 11px; white-space: nowrap; }
-        #bom-smart-fill-panel .target-editor { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
-        #bom-smart-fill-panel .target-editor label { display: grid; gap: 2px; font-size: 10.5px; color: rgba(0, 0, 0, .5); }
-        #bom-smart-fill-panel .target-editor select, #bom-smart-fill-panel .target-editor input { min-height: 26px; border: 1px solid rgba(0, 0, 0, .14); border-radius: 6px; font: inherit; font-size: 11.5px; padding: 0 4px; background: #fff; color: rgba(0, 0, 0, .78); }
-        #bom-smart-fill-panel .target-editor .wide { grid-column: 1 / -1; }
-        #bom-smart-fill-panel .target-note { font-size: 10.5px; color: #b42318; }
-      </style>`);
+        <div class="work">
+          <aside class="history-box" aria-label="批量修改工时" hidden>
+            <div class="bar"><strong>批量修改工时</strong><button type="button" data-action="history">退出批量</button></div>
+            <div class="queue"></div>
+            <div class="hist-nav">
+              <label for="cp-week-pick">TIM 历史周</label>
+              <select id="cp-week-pick" aria-label="选择历史周"></select>
+              <div class="bar"><button type="button" data-action="histHome">回到本周</button><button type="button" data-action="histJump">跳到这一周</button></div>
+            </div>
+          </aside>
+          <div class="main-col">
+            <div class="notice-bar" hidden></div>
+            <div class="eng-batch" hidden>
+              <div class="bar"><strong>批量加项目</strong><button type="button" data-action="engBatch">关闭</button></div>
+              <textarea class="eng-batch-input" rows="3" aria-label="待加入的项目编号" placeholder="每行一个项目编号，也可用空格或逗号分隔"></textarea>
+              <div class="eng-batch-status" role="status"></div>
+              <div class="bar"><button type="button" data-action="engClear">清空编号</button><button type="button" data-action="engAdd">加入项目清单</button></div>
+            </div>
+            <div class="sys-errors" hidden></div>
+            <div class="clipboard-choice" hidden><span>检测到新的 Excel 数据</span>
+              <button type="button" data-action="keep">保留当前</button><button type="button" data-action="replace">替换预览</button>
+            </div>
+            <div class="import-box">
+              <div class="source-line">
+                <button type="button" class="paste-zone" data-action="paste"></button>
+                <button type="button" class="clear-link" data-action="clear">清空</button>
+              </div>
+              <div class="start-options">
+                <button type="button" data-action="rollforward"><strong>沿用上周</strong><small>先勾选要复制的行</small></button>
+                <button type="button" data-action="template"><strong>下载 Excel 模板</strong><small>含当前项目和活动清单</small></button>
+              </div>
+              <div class="week-bar"></div>
+              <div class="field-check" hidden></div>
+            </div>
+            <div class="preview"></div>
+            <details class="desc-bar" hidden>
+              <summary>按通知改描述 <span class="desc-bar-scope"></span></summary>
+              <div class="rule">
+                <select class="desc-mode" aria-label="描述修改方式"><option value="replace">查找替换</option><option value="uniform">统一改成</option></select>
+                <input type="text" class="desc-from" placeholder="查找原文字" aria-label="原文字">
+                <input type="text" class="desc-to" placeholder="替换为" aria-label="新描述">
+                <button type="button" data-action="clearRule">清除</button>
+              </div>
+            </details>
+            <div class="poc-check"></div>
+          </div>
+        </div>
+        <div class="bottom">
+          <div class="status" role="status" aria-live="polite"></div>
+          <div class="buttons"><button class="alternate" type="button" hidden></button><button type="button" class="fill-button" data-action="fill" disabled>等待工时数据</button></div>
+        </div>
+        <div class="grip" title="拖动调整大小" aria-hidden="true"></div>
+        <div class="tutorial" hidden>
+          <div class="tutorial-card" role="dialog" aria-label="使用教程">
+            <div class="bar"><strong>填写工时 · ${APP_VERSION}</strong><button type="button" data-action="tutorialClose">关闭</button></div>
+            <p><b>填写本周</b>　复制 Excel 的周表或带日期的流水，按 Ctrl+V。核对周次、每日小时和预计合计。与本周一致的行默认跳过。</p>
+            <p><b>修订历史</b>　流水表需含 EngCode、Activity、TransactionDate、ChargeHours。按周选择项目，可换工时类型、活动或描述。多行匹配时先选对应行。</p>
+            <p><b>处理多周</b>　在「更多」里打开批量修改工时，先逐周核对。开始后面板会切到对应周并填入无冲突的修改，遇到需你选择的行会暂停。</p>
+            <p><b>沿用上周</b>　只勾选需要的行。加班或其他工时请在 TIM 补齐审批信息和说明。</p>
+            <p><b>保存与核对</b>　先在 TIM 点击保存。助手每 6 秒读回明细，核对通过后批量模式才会前往下一周。长时间未读到可手动核对。提交也需你在 TIM 完成。</p>
+            <p><b>修正与撤销</b>　在「本周全部行」里修改或删除。撤销和恢复只影响当前页面草稿，刷新后不保留撤销记录。</p>
+          </div>
+        </div>`;
+      document.body.appendChild(root);
+      const $ = (sel) => root.querySelector(sel);
+      let inputText = "";
+      const fieldCheck = $(".field-check");
+      const viewSwitch = $(".view-switch");
+      const sysErrorsEl = $(".sys-errors");
+      const noticeBar = $(".notice-bar");
+      const toolsMenu = $(".tools-menu");
+      const tutorial = $(".tutorial");
+      const mainCol = $(".main-col");
+      const historyBox = $(".history-box");
+      const queueEl = $(".queue");
+      const weekPickEl = $("#cp-week-pick");
+      const alternate = $(".alternate");
+      const poc = $(".poc-check");
+      const esc = escapeHtml;
+
       const pasteZone = root.querySelector(".paste-zone");
-      const textarea = root.querySelector("textarea");
       const preview = root.querySelector(".preview");
       const status = root.querySelector(".status");
       const statusBadge = root.querySelector(".status-badge");
@@ -2800,26 +2766,153 @@ void((() => {
       const engBatchBox = root.querySelector(".eng-batch");
       const engBatchInput = root.querySelector(".eng-batch-input");
       const engBatchStatusEl = root.querySelector(".eng-batch-status");
-      const fieldCheck = document.createElement("div");
-      fieldCheck.className = "field-check";
-      fieldCheck.hidden = true;
-      weekBar.after(fieldCheck);
-      const descriptionCheck = createDescriptionCheck(root);
-      const previewMeta = root.querySelector(".preview-meta");
-      const viewSwitch = document.createElement("div");
-      viewSwitch.className = "view-switch";
-      viewSwitch.innerHTML = '<button type="button" class="view-btn active" data-view="plan">待应用</button><button type="button" class="view-btn" data-view="rows">本周全部行</button>';
-      const previewLabel = previewMeta ? previewMeta.querySelector(".preview-label") : null;
-      if (previewLabel) previewLabel.replaceWith(viewSwitch);
-      else if (previewMeta) previewMeta.appendChild(viewSwitch);
-      const sysErrorsEl = document.createElement("div");
-      sysErrorsEl.className = "sys-errors";
-      sysErrorsEl.hidden = true;
-      preview.before(sysErrorsEl);
-      const noticeBar = document.createElement("div");
-      noticeBar.className = "notice-bar";
-      noticeBar.hidden = true;
-      head.after(noticeBar);
+
+      const prefix = "bomCopilot.v1.5.";
+      const events = new AbortController();
+      const listen = (node, event, callback, capture = false) => node.addEventListener(event, callback, { capture, signal: events.signal });
+      const rowEdits = new Map();
+      const rowDeletes = new Set();
+      const expandedTargets = new Set();
+      const openDetails = new Set();
+      const seenLookups = new Set();
+      const duplicateChoices = new Set();
+      const rowLookupState = { loading: new Set(), failed: new Set(), lastEngLoad: 0 };
+      let viewMode = "plan";
+      let plan = null;
+      let focusWeek = "";
+      let current = null;
+      let editBaseline = null;
+      let carry = null;
+      let revision = 0;
+      let importId = 0;
+      let inputError = "";
+      let fields = null;
+      let fixes = [];
+      let fieldBusy = false;
+      let busy = false;
+      let checking = false;
+      let confirmation = "";
+      let errorHookOriginals = null;
+      let action = null;
+      let pendingEngSignature = "";
+      let pendingPaste = "";
+      let lastClipboardText = "";
+      let clipBusy = false;
+      let weekPickSig = "";
+      let run = null;
+      let batch = null;
+      let historyOpen = readSession(prefix + "history", false);
+      let folded = readSession(prefix + "folded", false);
+      let autoClip = readSession(prefix + "autoClip", true);
+      let verification = null;
+      let nextCheckAt = 0;
+      let pageStamp = "";
+      let active = true;
+      const dirty = () => rowEdits.size + rowDeletes.size > 0;
+      const selectedWeek = () => plan?.weeks.find((week) => week.weekEnd === focusWeek);
+      const itemsOf = (week) => week.items || week.entries;
+      const userOptions = () => plan?.weeks.some((week) => itemsOf(week).some((item) => item.match || item.override));
+      const nHours = (value) => String(round1(value));
+      const actionKey = (p) => JSON.stringify([p.key, p.signature, revision]);
+      const waiting = () => verification && !verification.verified;
+      const clearEdits = () => { rowEdits.clear(); rowDeletes.clear(); editBaseline = null; };
+      const shortDate = (end) => end ? end.slice(5).replace("-", "/") : "未知周";
+      const weekDays = (end) => dayFields.map((_, index) => {
+        const date = new Date(`${end}T12:00:00`);
+        date.setDate(date.getDate() - 6 + index);
+        return date;
+      });
+      function dateRange(end, compact = false) {
+        if (!end) return "等待 TIM 工时表";
+        const dates = weekDays(end);
+        const a = dates[0], b = dates[6];
+        if (compact) return `${shortDate(isoDate(a))} – ${shortDate(end)}`;
+        const year = (d) => `${d.getFullYear()} 年 `;
+        const month = (d) => `${d.getMonth() + 1} 月 `;
+        const cross = a.getFullYear() !== b.getFullYear();
+        return `${year(a)}${month(a)}${a.getDate()} 日 – ${cross ? year(b) : ""}${cross || a.getMonth() !== b.getMonth() ? month(b) : ""}${b.getDate()} 日`;
+      }
+
+      function getPage() {
+        try {
+          const vm = findTimesheetVm();
+          const end = pageWeekInfo().weekEnd;
+          if (!end || !Array.isArray(vm.$data.tableData)) return null;
+          const table = vm.$data.tableData;
+          const id = String(vm.$data.timesheetId ?? "");
+          const signature = pageTableSignature(table);
+          return { vm, table, id, end, signature, key: weekKey(vm), total: totalOfRows(table) };
+        } catch { return null; }
+      }
+
+      function setStatus(message, kind = "") {
+        status.textContent = message || "";
+        status.className = `status ${kind}`;
+      }
+      function setEngBatchStatus(message, kind = "") {
+        engBatchStatusEl.textContent = message || "";
+        engBatchStatusEl.className = `eng-batch-status ${kind}`;
+      }
+      function resetTop() {
+        mainCol.scrollTop = 0;
+        $(".work").scrollTop = 0;
+      }
+      function bump() {
+        revision++;
+        confirmation = "";
+      }
+
+      // Drag/resize share a single pointer capture. A wide queue never overwrites
+      // the position or width saved for the single-column view.
+      function applyRect(saved) {
+        if (folded) return;
+        const width = Math.min(innerWidth - 12, Math.max(340, saved?.width || Math.min(historyOpen ? 900 : 520, innerWidth - 24)));
+        const height = Math.min(innerHeight - 12, Math.max(380, saved?.height || Math.min(800, innerHeight - 32)));
+        const left = Math.max(0, Math.min(innerWidth - width, saved?.left ?? innerWidth - width - 16));
+        const top = Math.max(0, Math.min(innerHeight - height, saved?.top ?? innerHeight - height - 16));
+        Object.assign(root.style, { width: width + "px", height: height + "px", top: top + "px", left: left + "px", right: "auto", bottom: "auto" });
+      }
+      const rectKey = () => prefix + (historyOpen ? "wideRect" : "rect");
+      function restoreRect() {
+        let saved;
+        try { saved = JSON.parse(localStorage.getItem(rectKey())); } catch {}
+        applyRect(saved);
+      }
+      function startPointer(event) {
+        if (event.button !== 0 || event.target.closest("button, input, a, select, label, .tools-menu")) return;
+        const handle = event.currentTarget;
+        const resize = handle !== head;
+        const start = root.getBoundingClientRect();
+        const { pointerId, clientX, clientY } = event;
+        event.preventDefault();
+        handle.setPointerCapture(pointerId);
+        handle.onpointermove = (move) => {
+          const dx = move.clientX - clientX, dy = move.clientY - clientY;
+          applyRect({ left: start.left + (resize ? 0 : dx), top: start.top + (resize ? 0 : dy),
+            width: start.width + (resize ? dx : 0), height: start.height + (resize ? dy : 0) });
+        };
+        handle.onlostpointercapture = () => {
+          handle.onpointermove = handle.onlostpointercapture = null;
+          try { localStorage.setItem(rectKey(), JSON.stringify(root.getBoundingClientRect())); } catch {}
+        };
+      }
+      listen(head, "pointerdown", startPointer);
+      listen($(".grip"), "pointerdown", startPointer);
+      listen(window, "resize", restoreRect);
+
+      function setFolded(value) {
+        folded = value;
+        writeSession(prefix + "folded", value);
+        root.classList.toggle("folded", value);
+        if (value) {
+          if (run) stopRun("已暂停批量处理。");
+          $(".reopen").focus({ preventScroll: true });
+        } else {
+          restoreRect();
+          render();
+          $('[data-action="fold"]').focus({ preventScroll: true });
+        }
+      }
 
       function isNewerVersion(latest, current) {
         const parse = (text) => String(text || "").replace(/^[vV]/, "").split(".").map((part) => parseInt(part, 10) || 0);
@@ -2857,7 +2950,7 @@ void((() => {
         noticeBar.innerHTML = visible.map((item) => {
           const id = item.id || String(item.text).slice(0, 16);
           const level = item.level === "warn" ? "warn" : "";
-          return `<div class="notice-row" data-notice-id="${escapeHtml(id)}"><span class="notice-level ${level}"></span><span class="notice-text">${escapeHtml(item.text)}</span>${item.url ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">详情</a>` : ""}<button type="button" data-notice-close="1" aria-label="关闭">×</button></div>`;
+          return `<div class="notice-row" data-notice-id="${escapeHtml(id)}"><span class="notice-level ${level}"></span><span class="notice-text">${escapeHtml(item.text)}</span>${/^https?:\/\//i.test(item.url) ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">详情</a>` : ""}<button type="button" data-notice-close="1" aria-label="关闭">×</button></div>`;
         }).join("");
         noticeBar.querySelectorAll("[data-notice-close]").forEach((btn) => {
           btn.addEventListener("click", () => {
@@ -2878,22 +2971,6 @@ void((() => {
       const noticesHandler = () => showNotices();
       window.addEventListener("timcopilot:notices", noticesHandler);
       showNotices();
-
-      const tutorial = document.createElement("div");
-      tutorial.className = "tutorial";
-      tutorial.hidden = true;
-      tutorial.innerHTML = `
-        <div class="tutorial-card">
-          <div class="tutorial-head"><strong>使用教程 · 批量修改工时</strong><button type="button" data-action="tutorialClose">知道啦</button></div>
-          <div class="tutorial-step"><b>1. 准备修订宽表</b><p>从 Excel 复制修订后的明细（表头至少含 <code>EngCode</code>、<code>TransactionDate</code>、<code>ChargeHours</code>，建议含 <code>Time Type</code>、<code>Type</code>、<code>Activity</code>、<code>Description</code>、<code>Amend Status Desc</code>），回到本页粘贴到上方。面板会按周自动汇总成「本周修改」。</p><p>宽表里的 <code>Transfer Out</code> 是转出行（记负数）、<code>Transfer In</code> 是转入行（记正数），它们成对出现（TIM 里叫 Deleted / Current）。面板按「周 + 项目 + 活动 + 描述」把正负相加，得到这一周每一项最终应保留的工时：负数表示工时换到了别处，页面里没有这一项的旧行时无需处理，不会去改别的项目/活动。</p></div>
-          <div class="tutorial-step"><b>2. 设置描述规则</b><p>在「按通知改描述」里选「查找替换」或「统一改成」，填好旧文字/新文字。预览会标出要改描述的行；描述只改页面上已经有的行，工时数字不变。</p></div>
-          <div class="tutorial-step"><b>3. 一键开始处理</b><p>点右上角 <code>⋯</code> → <code>批量修改工时（历史周 + 描述）</code>，面板切成左右两栏，点「一键开始处理」。它会逐周跳转、自动把改动填进页面，并在 TIM 表格里高亮改过的行。</p></div>
-          <div class="tutorial-step"><b>4. 人工保存</b><p>每一周填好后，请在 TIM 里自己点「保存」。面板每 6 秒只读读回核对，检测到保存后自动前往下一周；中途想停就点「停止自动处理」。</p></div>
-          <div class="tutorial-step"><b>5. 收尾确认</b><p>全部周都显示「已生效」后，在 TIM 里确认总工时并提交。Copilot 从不代你保存或提交，改动只在浏览器页面里。</p></div>
-          <div class="tutorial-step"><b>6. 模板与更新</b><p><code>⋯</code> → <code>下载模板</code> 的 Excel 里有「宽表流水」页，可直接按行填日期和小时；<code>⋯</code> → <code>检查更新</code> 让 Copilot 在后台自动更新到最新版。</p></div>
-          <div class="tutorial-tip">提示：Processed 的周通常可以直接改；保存不了时先在 TIM 里重新打开该周再保存。切周或刷新页面后面板会自动恢复，宽表和规则都不会丢。</div>
-        </div>`;
-      root.appendChild(tutorial);
 
       let updatePollTimer = null;
       function applyUpdateResult(res) {
@@ -2932,390 +3009,28 @@ void((() => {
           }
         }, 800);
       }
-      const rowStyle = document.createElement("style");
-      rowStyle.textContent = `
-        #bom-smart-fill-panel .view-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(0,0,0,.05); }
-        #bom-smart-fill-panel .view-btn { min-height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: rgba(0,0,0,.5); font: inherit; font-size: 10.5px; font-weight: 600; }
-        #bom-smart-fill-panel .view-btn.active { background: #fff; color: #087f74; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
-        #bom-smart-fill-panel .sys-errors { flex: 0 0 auto; margin-bottom: 8px; border: 1px solid rgba(180,35,24,.28); background: #fff6f5; border-radius: 10px; padding: 8px 10px; max-height: 150px; overflow: auto; }
-        #bom-smart-fill-panel .sys-error + .sys-error { margin-top: 6px; border-top: .5px dashed rgba(180,35,24,.25); padding-top: 6px; }
-        #bom-smart-fill-panel .sys-error-text { color: #b42318; font-size: 11.5px; line-height: 1.4; word-break: break-word; white-space: pre-wrap; }
-        #bom-smart-fill-panel .sys-error-meta { color: rgba(180,35,24,.6); font-size: 10px; margin-top: 2px; }
-        #bom-smart-fill-panel .sys-error-actions { display: flex; gap: 6px; margin-top: 8px; }
-        #bom-smart-fill-panel .sys-error-actions button { min-height: 26px; padding: 0 10px; font-size: 11px; border-radius: 7px; background: #fff; }
-        #bom-smart-fill-panel .rows-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; padding: 8px 10px; border-bottom: .5px solid rgba(0,0,0,.06); background: #f8fafc; font-size: 10.5px; color: rgba(0,0,0,.55); }
-        #bom-smart-fill-panel .rows-head b { color: rgba(0,0,0,.8); font-size: 12px; }
-        #bom-smart-fill-panel .rows-list { display: grid; gap: 6px; padding: 6px; }
-        #bom-smart-fill-panel .ts-row { border: .5px solid rgba(0,0,0,.1); border-radius: 8px; padding: 6px 8px; background: #fff; }
-        #bom-smart-fill-panel .ts-row.row-error { border-color: rgba(180,35,24,.55); background: #fff6f5; }
-        #bom-smart-fill-panel .ts-row.row-deleted { opacity: .45; }
-        #bom-smart-fill-panel .ts-row-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-        #bom-smart-fill-panel .ts-row-head .ts-row-total { font-size: 11px; color: rgba(0,0,0,.6); white-space: nowrap; }
-        #bom-smart-fill-panel .ts-row-head .ts-row-total.zero { color: #b42318; font-weight: 700; }
-        #bom-smart-fill-panel .ts-row-head .ts-row-state { flex: 1; min-width: 0; font-size: 10px; color: #087f74; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        #bom-smart-fill-panel .ts-row-head .ts-row-state.err { color: #b42318; }
-        #bom-smart-fill-panel .ts-row-head button { min-height: 22px; padding: 0 7px; font-size: 10.5px; border-radius: 6px; }
-        #bom-smart-fill-panel .ts-grid { display: grid; grid-template-columns: 58px 96px 1fr 1fr; gap: 5px; }
-        #bom-smart-fill-panel .ts-grid label { display: grid; gap: 1px; font-size: 9.5px; color: rgba(0,0,0,.45); min-width: 0; }
-        #bom-smart-fill-panel .ts-grid select, #bom-smart-fill-panel .ts-grid input { min-height: 24px; width: 100%; border: 1px solid rgba(0,0,0,.14); border-radius: 5px; font: inherit; font-size: 11px; padding: 0 3px; background: #fff; color: rgba(0,0,0,.78); min-width: 0; }
-        #bom-smart-fill-panel .ts-grid .wide { grid-column: 1 / -1; }
-        #bom-smart-fill-panel .ts-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; margin-top: 4px; }
-        #bom-smart-fill-panel .ts-days label { display: grid; gap: 1px; font-size: 9px; color: rgba(0,0,0,.45); text-align: center; }
-        #bom-smart-fill-panel .ts-days input { min-height: 22px; width: 100%; border: 1px solid rgba(0,0,0,.12); border-radius: 5px; font: inherit; font-size: 11px; text-align: center; padding: 0; }
-        #bom-smart-fill-panel .rows-actions { display: flex; gap: 8px; padding: 8px; border-top: .5px solid rgba(0,0,0,.06); background: #fff; }
-        #bom-smart-fill-panel .rows-actions button { flex: 1; min-height: 30px; font-size: 12px; font-weight: 600; border-radius: 8px; }
-        #bom-smart-fill-panel .rows-actions button[data-row-action="apply"]:not(:disabled) { background: #087f74; border-color: #087f74; color: #fff; }
-        #bom-smart-fill-panel .rows-actions button:disabled { opacity: .55; cursor: default; }
-        #bom-smart-fill-panel .tools { position: relative; }
-        #bom-smart-fill-panel .tools-hidden { display: none !important; }
-        #bom-smart-fill-panel .tools-menu { position: absolute; right: 16px; top: 40px; z-index: 5; min-width: 196px; padding: 6px; border-radius: 10px; border: .5px solid rgba(0,0,0,.1); background: #fff; box-shadow: 0 10px 28px rgba(16,24,40,.16); display: grid; gap: 2px; }
-        #bom-smart-fill-panel .tools-menu[hidden] { display: none; }
-        #bom-smart-fill-panel .tools-menu button { min-height: 30px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; text-align: left; font-size: 12px; color: rgba(0,0,0,.78); }
-        #bom-smart-fill-panel .tools-menu button:hover { background: rgba(0,0,0,.05); }
-        #bom-smart-fill-panel .notice-bar { margin: 0 16px 10px; display: grid; gap: 4px; }
-        #bom-smart-fill-panel .notice-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; background: #fffbeb; border: .5px solid rgba(181,71,8,.3); font-size: 11px; color: #92400e; }
-        #bom-smart-fill-panel .notice-row a { color: #2563eb; text-decoration: none; white-space: nowrap; }
-        #bom-smart-fill-panel .notice-row button { margin-left: auto; min-height: 20px; padding: 0 5px; border: 0; background: transparent; color: inherit; }
-        #bom-smart-fill-panel .notice-level { width: 6px; height: 6px; border-radius: 999px; background: #d97706; flex: 0 0 6px; }
-        #bom-smart-fill-panel .notice-level.warn { background: #b42318; }
-        #bom-smart-fill-panel .tools-menu .menu-sep { height: 1px; background: rgba(0,0,0,.06); margin: 3px 2px; }
-        #bom-smart-fill-panel .history-week { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; min-height: 28px; padding: 4px 10px; border-radius: 8px; background: #f0fdfa; border: .5px solid rgba(8,127,116,.24); color: #066a61; font-size: 11.5px; font-weight: 600; }
-        #bom-smart-fill-panel .history-pick { display: flex; gap: 8px; margin-top: 8px; }
-        #bom-smart-fill-panel .history-pick select { flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid rgba(0,0,0,.11); border-radius: 10px; background: #fff; font: inherit; font-size: 12px; color: rgba(0,0,0,.78); }
-        #bom-smart-fill-panel .history-pick .secondary-btn { flex: 0 0 auto; min-width: 96px; }
-        #bom-smart-fill-panel .history-tip { margin-top: 6px; font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.5; }
-        #bom-smart-fill-panel .queue { display: grid; gap: 6px; margin-top: 8px; }
-        #bom-smart-fill-panel .queue-empty { font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.5; }
-        #bom-smart-fill-panel .queue-tag { padding: 0 5px; border-radius: 999px; background: #fffbeb; border: .5px solid rgba(181,71,8,.3); color: #92400e; font-size: 9.5px; }
-        #bom-smart-fill-panel .wizard { display: grid; gap: 8px; margin-top: 8px; }
-        #bom-smart-fill-panel .wizard-head { display: flex; align-items: baseline; justify-content: space-between; }
-        #bom-smart-fill-panel .wizard-head strong { font-size: 12px; color: rgba(0,0,0,.78); }
-        #bom-smart-fill-panel .wizard-head span { font-size: 10.5px; color: rgba(0,0,0,.45); }
-        #bom-smart-fill-panel .wizard-bar { height: 4px; border-radius: 999px; background: rgba(8,127,116,.12); overflow: hidden; }
-        #bom-smart-fill-panel .wizard-bar i { display: block; height: 100%; background: #087f74; border-radius: 999px; transition: width .25s ease; }
-        #bom-smart-fill-panel .wizard-focus { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid rgba(8,127,116,.3); border-radius: 12px; background: #f7fdfc; }
-        #bom-smart-fill-panel .wizard-focus.saved { border-color: rgba(6,118,71,.3); background: #f6fef9; }
-        #bom-smart-fill-panel .wizard-focus.applied { border-color: rgba(181,71,8,.35); background: #fffdf7; }
-        #bom-smart-fill-panel .wizard-focus-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-        #bom-smart-fill-panel .wizard-focus-head b { font-size: 12.5px; color: rgba(0,0,0,.82); }
-        #bom-smart-fill-panel .wizard-chip { padding: 1px 6px; border-radius: 999px; font-size: 9.5px; }
-        #bom-smart-fill-panel .wizard-chip.processed { background: #fffbeb; border: .5px solid rgba(181,71,8,.3); color: #92400e; }
-        #bom-smart-fill-panel .wizard-chip.applied { background: #fff7ed; border: .5px solid rgba(181,71,8,.3); color: #b54708; }
-        #bom-smart-fill-panel .wizard-chip.saved { background: #ecfdf3; border: .5px solid rgba(6,118,71,.3); color: #067647; }
-        #bom-smart-fill-panel .wizard-pre { font-size: 11px; color: rgba(0,0,0,.55); }
-        #bom-smart-fill-panel .wizard-pre.warn { color: #b54708; }
-        #bom-smart-fill-panel .wizard-pre.ok { color: #067647; }
-        #bom-smart-fill-panel .wizard-diff { display: grid; gap: 3px; padding: 6px 8px; border-radius: 8px; background: #fff; border: .5px solid rgba(0,0,0,.07); }
-        #bom-smart-fill-panel .wizard-line { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: rgba(0,0,0,.6); min-width: 0; }
-        #bom-smart-fill-panel .wizard-line code { font-size: 10.5px; color: rgba(0,0,0,.72); }
-        #bom-smart-fill-panel .wizard-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        #bom-smart-fill-panel .wizard-line b { margin-left: auto; color: rgba(0,0,0,.78); white-space: nowrap; font-weight: 600; }
-        #bom-smart-fill-panel .wizard-line.extra { color: rgba(0,0,0,.5); }
-        #bom-smart-fill-panel .wizard-actions { display: flex; gap: 8px; align-items: center; }
-        #bom-smart-fill-panel .wizard-primary { flex: 1; min-height: 32px; border: 0; border-radius: 9px; background: #087f74; color: #fff; font-size: 12.5px; font-weight: 700; }
-        #bom-smart-fill-panel .wizard-primary:hover:not(:disabled) { background: #066a61; }
-        #bom-smart-fill-panel .wizard-primary:disabled { background: rgba(0,0,0,.15); color: rgba(255,255,255,.9); }
-        #bom-smart-fill-panel .wizard-hint { font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.45; }
-        #bom-smart-fill-panel .wizard-mark { border: 0; background: transparent; padding: 0; color: rgba(0,0,0,.4); font-size: 10.5px; text-decoration: underline; cursor: pointer; }
-        #bom-smart-fill-panel .wizard-list { display: grid; gap: 4px; }
-        #bom-smart-fill-panel .wizard-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: .5px solid rgba(0,0,0,.08); border-radius: 8px; background: #fff; cursor: pointer; text-align: left; }
-        #bom-smart-fill-panel .wizard-item.focus { border-color: rgba(8,127,116,.4); background: #f0fdfa; }
-        #bom-smart-fill-panel .wizard-dot { flex: 0 0 auto; width: 16px; height: 16px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; background: rgba(0,0,0,.06); color: rgba(0,0,0,.45); }
-        #bom-smart-fill-panel .wizard-item.saved .wizard-dot { background: rgba(6,118,71,.12); color: #067647; }
-        #bom-smart-fill-panel .wizard-item.applied .wizard-dot { background: rgba(181,71,8,.12); color: #b54708; }
-        #bom-smart-fill-panel .wizard-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-        #bom-smart-fill-panel .wizard-item-main b { font-size: 11.5px; color: rgba(0,0,0,.75); font-weight: 600; }
-        #bom-smart-fill-panel .wizard-item-main small { font-size: 10px; color: rgba(0,0,0,.45); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        #bom-smart-fill-panel .wizard-item-state { flex: 0 0 auto; font-size: 10px; color: rgba(0,0,0,.4); }
-        #bom-smart-fill-panel .wizard-item.saved .wizard-item-state { color: #067647; }
-        #bom-smart-fill-panel .wizard-item.applied .wizard-item-state { color: #b54708; }
-        #bom-smart-fill-panel .autorun-bar { display: flex; gap: 8px; margin-top: 8px; }
-        #bom-smart-fill-panel .autorun-bar .wizard-primary { min-height: 36px; font-size: 13px; }
-        #bom-smart-fill-panel .autorun-bar .wizard-primary.stopping { background: #b42318; }
-        #bom-smart-fill-panel .autorun-bar .wizard-primary.stopping:hover { background: #912018; }
-        #bom-smart-fill-panel .autorun-note { margin-top: 5px; font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.45; }
-        #bom-smart-fill-panel .autorun-note.active { color: #066a61; font-weight: 600; }
-        #bom-smart-fill-panel .work { display: contents; }
-        #bom-smart-fill-panel .col { display: contents; }
-        #bom-smart-fill-panel.two-col .work { display: flex; flex: 1 1 auto; min-height: 0; gap: 10px; padding: 0 16px 6px; }
-        #bom-smart-fill-panel.two-col .col { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
-        #bom-smart-fill-panel.two-col .col-a { overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
-        #bom-smart-fill-panel.two-col .col-b { overflow: hidden; gap: 8px; }
-        #bom-smart-fill-panel.two-col .col-b .preview-shell { flex: 1 1 auto; padding: 0; min-height: 0; }
-        #bom-smart-fill-panel.two-col .col-b > .eng-batch { flex: 0 1 auto; max-height: 62%; overflow-y: auto; margin: 0; padding: 10px 12px; border: 1px solid rgba(0, 0, 0, .08); border-radius: 10px; background: #fff; }
-        #bom-smart-fill-panel.two-col .col-a > .paste-wrap,
-        #bom-smart-fill-panel.two-col .col-a > .desc-bar,
-        #bom-smart-fill-panel.two-col .col-a > .week-bar,
-        #bom-smart-fill-panel.two-col .col-a > .field-check,
-        #bom-smart-fill-panel.two-col .col-a > .eng-batch { padding-left: 0; padding-right: 0; margin-left: 0; margin-right: 0; }
-        #bom-smart-fill-panel.two-col .col-a > .paste-wrap { padding-top: 2px; }
-        #bom-smart-fill-panel .tutorial { position: absolute; inset: 0; z-index: 7; background: rgba(255,255,255,.97); display: flex; align-items: stretch; justify-content: center; overflow: auto; }
-        #bom-smart-fill-panel .tutorial[hidden] { display: none; }
-        #bom-smart-fill-panel .tutorial-card { width: 100%; padding: 16px 18px 20px; display: grid; gap: 10px; align-content: start; }
-        #bom-smart-fill-panel .tutorial-head { display: flex; align-items: center; gap: 8px; }
-        #bom-smart-fill-panel .tutorial-head strong { font-size: 15px; color: rgba(0,0,0,.85); }
-        #bom-smart-fill-panel .tutorial-head button { margin-left: auto; min-height: 28px; padding: 0 12px; font-size: 11.5px; border-radius: 8px; }
-        #bom-smart-fill-panel .tutorial-step { border: .5px solid rgba(0,0,0,.08); border-radius: 10px; padding: 9px 11px; background: #fff; }
-        #bom-smart-fill-panel .tutorial-step b { display: block; font-size: 12.5px; color: #066a61; margin-bottom: 3px; }
-        #bom-smart-fill-panel .tutorial-step p { margin: 0; font-size: 11.5px; color: rgba(0,0,0,.62); line-height: 1.55; }
-        #bom-smart-fill-panel .tutorial-step code { background: #f2f4f7; border-radius: 4px; padding: 0 4px; font-size: 11px; }
-        #bom-smart-fill-panel .tutorial-tip { font-size: 11px; color: #92400e; background: #fffbeb; border: .5px solid rgba(181,71,8,.3); border-radius: 8px; padding: 7px 9px; line-height: 1.5; }
-      `;
-      root.appendChild(rowStyle);
-      const toolsBar = root.querySelector(".tools");
-      const moreBtn = document.createElement("button");
-      moreBtn.className = "icon-btn";
-      moreBtn.type = "button";
-      moreBtn.title = "更多";
-      moreBtn.setAttribute("aria-label", "更多");
-      moreBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"></circle><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"></circle><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"></circle></svg>';
-      const moreMenu = document.createElement("div");
-      moreMenu.className = "tools-menu";
-      moreMenu.hidden = true;
-      moreMenu.innerHTML = '<button type="button" data-menu-action="history">批量修改工时（历史周 + 描述）</button><div class="menu-sep"></div><button type="button" data-menu-action="template">下载模板</button><button type="button" data-menu-action="engBatch">批量加项目</button><div class="menu-sep"></div><button type="button" data-menu-action="tutorial">使用教程</button><button type="button" data-menu-action="update">检查更新</button>';
-      toolsBar.appendChild(moreBtn);
-      toolsBar.appendChild(moreMenu);
-      ["template", "engBatch"].forEach((action) => {
-        const btn = toolsBar.querySelector(`button[data-action="${action}"]`);
-        if (btn) btn.classList.add("tools-hidden");
-      });
-      let lastClipboardText = "";
-      let pendingDuplicateSignature = "";
-      let pendingApplySignature = "";
-      let pendingRollforward = false;
-      let pendingReset = false;
-      let pendingEngSignature = "";
-      let currentPlan = null;
-      let activeWeek = "";
-      let persistTimer = null;
-      let fieldBusy = false;
-      let fieldTimer = null;
-      let fieldCheckToken = 0;
-      let pendingFieldIssues = [];
-      let targetState = { expanded: new Set(), loading: new Set(), failed: new Set() };
-      let dragMoveHandler = null;
-      let dragUpHandler = null;
-
-      function setStatus(message, kind = "") {
-        status.className = `status ${kind}`;
-        status.textContent = message;
-      }
-
-      function setEngBatchStatus(message, kind = "") {
-        engBatchStatusEl.className = `eng-batch-status ${kind}`;
-        engBatchStatusEl.textContent = message;
-      }
-
-      const RECT_KEY = "bomCopilot.v1.1.panelRect";
-      let gripMoveHandler = null;
-      let gripUpHandler = null;
-
-      function hasTimesheetVm() {
-        const appRoot = document.querySelector("#app");
-        if (!appRoot || !appRoot.__vue__) return false;
-        try { return Boolean(findTimesheetVm()); } catch { return false; }
-      }
-
-      function clampPanelRect(rect) {
-        const margin = 16;
-        const maxW = Math.max(320, window.innerWidth - margin);
-        const maxH = Math.max(280, window.innerHeight - margin);
-        const width = Math.min(Math.max(Math.min(380, maxW), Number(rect.width) || 0), maxW);
-        const height = Math.min(Math.max(Math.min(440, maxH), Number(rect.height) || 0), maxH);
-        const left = Math.min(Math.max(0, Number(rect.left) || 0), Math.max(0, window.innerWidth - width));
-        const top = Math.min(Math.max(0, Number(rect.top) || 0), Math.max(0, window.innerHeight - height));
-        return { left, top, width, height };
-      }
-
-      function currentPanelRect() {
-        const rect = root.getBoundingClientRect();
-        return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-      }
-
-      function applyPanelRect(rect) {
-        const next = clampPanelRect(rect);
-        root.style.left = `${next.left}px`;
-        root.style.top = `${next.top}px`;
-        root.style.width = `${next.width}px`;
-        root.style.height = `${next.height}px`;
-        root.style.right = "auto";
-        root.style.bottom = "auto";
-      }
-
-      function storePanelRect() {
-        try { localStorage.setItem(RECT_KEY, JSON.stringify(currentPanelRect())); } catch {}
-      }
-
-      function restorePanelRect() {
-        let saved = null;
-        try { saved = JSON.parse(localStorage.getItem(RECT_KEY) || "null"); } catch {}
-        if (saved && typeof saved === "object" && Number(saved.width) > 0) applyPanelRect(saved);
-      }
-
-      function clampOnViewportChange() {
-        if (!root.style.left) return;
-        applyPanelRect(currentPanelRect());
-      }
-
-      function startResize(event) {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const rect = root.getBoundingClientRect();
-        const startX = event.clientX;
-        const startY = event.clientY;
-        root.style.left = `${rect.left}px`;
-        root.style.top = `${rect.top}px`;
-        root.style.width = `${rect.width}px`;
-        root.style.height = `${rect.height}px`;
-        root.style.right = "auto";
-        root.style.bottom = "auto";
-        gripMoveHandler = (moveEvent) => {
-          const next = clampPanelRect({
-            left: rect.left,
-            top: rect.top,
-            width: rect.width + (moveEvent.clientX - startX),
-            height: rect.height + (moveEvent.clientY - startY),
-          });
-          root.style.left = `${next.left}px`;
-          root.style.top = `${next.top}px`;
-          root.style.width = `${next.width}px`;
-          root.style.height = `${next.height}px`;
-        };
-        gripUpHandler = () => {
-          document.removeEventListener("pointermove", gripMoveHandler, true);
-          document.removeEventListener("pointerup", gripUpHandler, true);
-          gripMoveHandler = null;
-          gripUpHandler = null;
-          storePanelRect();
-        };
-        document.addEventListener("pointermove", gripMoveHandler, true);
-        document.addEventListener("pointerup", gripUpHandler, true);
-      }
-
-      function startDrag(event) {
-        if (event.button !== 0 || event.target.closest("button,a")) return;
-        const rect = root.getBoundingClientRect();
-        const offsetX = event.clientX - rect.left;
-        const offsetY = event.clientY - rect.top;
-        root.style.left = `${rect.left}px`;
-        root.style.top = `${rect.top}px`;
-        root.style.right = "auto";
-        root.style.bottom = "auto";
-        root.style.width = `${rect.width}px`;
-        root.style.height = `${rect.height}px`;
-        dragMoveHandler = (moveEvent) => {
-          const maxLeft = Math.max(0, window.innerWidth - root.offsetWidth);
-          const maxTop = Math.max(0, window.innerHeight - root.offsetHeight);
-          root.style.left = `${Math.min(Math.max(0, moveEvent.clientX - offsetX), maxLeft)}px`;
-          root.style.top = `${Math.min(Math.max(0, moveEvent.clientY - offsetY), maxTop)}px`;
-        };
-        dragUpHandler = () => {
-          document.removeEventListener("pointermove", dragMoveHandler, true);
-          document.removeEventListener("pointerup", dragUpHandler, true);
-          dragMoveHandler = null;
-          dragUpHandler = null;
-          storePanelRect();
-        };
-        document.addEventListener("pointermove", dragMoveHandler, true);
-        document.addEventListener("pointerup", dragUpHandler, true);
-        event.preventDefault();
-      }
-
-      function setReadBadge(rowCount = 0, colCount = 0) {
-        statusBadge.innerHTML = rowCount ? `<span class="read-dot" aria-hidden="true">✓</span><span>已识别 <b>${rowCount}</b> 行数据 <b>${colCount}</b> 列</span>` : '<span>等待 Excel 数据</span>';
-        statusBadge.classList.remove("status-badge--pop");
-        void statusBadge.offsetWidth;
-        statusBadge.classList.add("status-badge--pop");
-      }
-
-      function defaultFillLabel() {
-        if (currentPlan && currentPlan.mode === "target") return "应用本周修改";
-        if (currentPlan && currentPlan.mode === "delta") return "应用本周修改";
-        if (currentPlan && currentPlan.mode === "absolute") return "覆盖填入本周";
-        return "一键填入 Timesheet 网页";
-      }
-
-      function renderWeekBar() {
-        const page = pageWeekInfo();
-        if (!currentPlan || currentPlan.mode === "legacy" || !currentPlan.weeks || !currentPlan.weeks.length) {
-          weekBar.hidden = true;
-          weekBar.innerHTML = "";
-          return;
-        }
-        if (page.weekEnd && currentPlan.weeks.some((week) => week.weekEnd === page.weekEnd)) {
-          activeWeek = page.weekEnd;
-        }
-        const chips = [`<span class="week-info">当前页 <b>${escapeHtml(page.label)}</b></span>`];
-        currentPlan.weeks.forEach((week) => {
-          const isActive = week.weekEnd === activeWeek;
-          const isPage = week.weekEnd === page.weekEnd;
-          const isNet = week.mode === "target" || week.mode === "delta";
-          const classes = ["week-chip", isActive ? "active" : "", isPage ? "page" : ""].filter(Boolean).join(" ");
-          const count = isNet ? `${week.items.length} 项` : `${week.entries.length} 行`;
-          let hours;
-          if (week.mode === "target") {
-            const writeH = round1(week.items.reduce((sum, item) => sum + Math.max(0, parseNumber(item.total)), 0));
-            const outN = week.items.filter((item) => parseNumber(item.plus) <= 0.049).length;
-            hours = `${writeH > 0.049 ? `保留 ${writeH.toFixed(1)}h` : "无需处理"}${outN ? ` · 转出 ${outN} 项` : ""}`;
-          } else if (week.mode === "delta") {
-            hours = `${week.total > 0 ? "+" : ""}${(week.total || 0).toFixed(1)}h`;
-          } else {
-            hours = `${(week.total || 0).toFixed(1)}h`;
-          }
-          chips.push(`<button class="${classes}" type="button" data-week="${escapeHtml(week.weekEnd)}" title="${escapeHtml(weekLabel(week.weekEnd))}${isPage ? "" : " · 点击切换到这一周"}"><span>${escapeHtml(weekLabel(week.weekEnd))}</span><small>${escapeHtml(count)} ${escapeHtml(hours)}</small></button>`);
-        });
-        weekBar.innerHTML = chips.join("");
-        weekBar.hidden = false;
-        weekBar.querySelectorAll("[data-week]").forEach((chip) => {
-          chip.addEventListener("click", () => {
-            const page = pageWeekInfo();
-            const weekEnd = chip.dataset.week;
-            if (weekEnd !== page.weekEnd) {
-              const hit = historyWeeks().find((w) => w.weekEnd === weekEnd);
-              if (!hit) {
-                setStatus(`TIM 周列表里没读到 ${weekLabel(weekEnd)}，请在 TIM 里手动切过去。`, "warn");
-                return;
-              }
-              setStatus(`正在切换到 ${weekLabel(weekEnd)}…面板会自动恢复，宽表和规则都会保留。`, "");
-              jumpToWeek(hit.id);
-              return;
-            }
-            activeWeek = weekEnd;
-            pendingApplySignature = "";
-            renderWeekBar();
-            setFillState("idle");
-            if (currentPlan && currentPlan.mode === "target") renderTargetPreview();
-            setStatus(`已选当前页 ${weekLabel(weekEnd)}，可以应用。`, "ok");
-          });
-        });
-      }
-
-      function updatePlanFromText(text) {
-        pendingApplySignature = "";
-        targetState.expanded.clear();
-        targetState.failed.clear();
-        try {
-          currentPlan = String(text || "").trim() ? buildPlan(text, descRuleTransform) : null;
-        } catch {
-          currentPlan = null;
-        }
-        if (currentPlan && currentPlan.weeks && currentPlan.weeks.length) {
-          const page = pageWeekInfo();
-          const found = currentPlan.weeks.find((week) => week.weekEnd === page.weekEnd);
-          if (!found || !currentPlan.weeks.some((week) => week.weekEnd === activeWeek)) {
-            activeWeek = found ? found.weekEnd : currentPlan.weeks[0].weekEnd;
-          }
-        } else {
-          activeWeek = "";
-        }
-        renderWeekBar();
-        refreshDescBar();
-        if (currentPlan && currentPlan.mode === "target") renderTargetPreview();
-        setFillState("idle");
-        if (autorun.active) setTimeout(autorunStep, 300);
-      }
-
+      const reasonText = {
+        DESCRIPTION_EMPTY: "描述为空",
+        WP_ORDER_MISSING: "未识别到有效 WP 单号",
+        MULTIPLE_WP: "包含多个 WP 单号",
+        ENGAGEMENT_MISMATCH: "WP 单号与 EngCode 不一致",
+        SUFFIX_MISSING: "缺少服务后缀",
+        SUFFIX_NOT_CANONICAL: "后缀不在 FY27 标准后缀内",
+        SERVICE_DO_NOT_ORDER: "SPA 系列请勿下单",
+        EXTRA_PREFIX: "WP 单号前有额外文字",
+        ADM_CATALOG: "ADM/OC 目录类描述，POC 未逐条比对",
+        TRDA_ADM_CATALOG: "TRDA ADM 目录类描述，POC 未逐条比对",
+        TRDA_CATALOG: "TRDA 目录类描述，POC 未逐条比对",
+        IDLE_CATALOG: "Idle 目录类描述，POC 未逐条比对",
+        CATALOG_DESCRIPTION: "目录类描述，POC 未逐条比对",
+        UNCLASSIFIED: "非空描述，但暂无法分类，请自行核实填写是否合规",
+        PARTIAL_ENG: "缺少 EngCode，未校验一致性",
+      };
+      const statusText = {
+        INVALID: "不合规",
+        NOTES: "需复核",
+        UNKNOWN: "未分类"
+      };
       function descRuleTransform(rawDescription) {
         const raw = String(rawDescription == null ? "" : rawDescription);
         const to = String(descRule.to || "");
@@ -3354,286 +3069,6 @@ void((() => {
         } catch {}
       }
 
-      function scheduleDescPlanRebuild() {
-        if (descRuleTimer) clearTimeout(descRuleTimer);
-        descRuleTimer = setTimeout(() => {
-          descRuleTimer = null;
-          if (String(textarea.value || "").trim()) updatePlanFromText(textarea.value);
-        }, 300);
-      }
-
-      function descPlanStats(week) {
-        const out = { rows: 0, already: 0, missing: 0, conflict: 0 };
-        let vm = null;
-        try { vm = findTimesheetVm(); } catch {}
-        const table = vm && Array.isArray(vm.$data.tableData) ? vm.$data.tableData : [];
-        const claimed = new Set();
-        (week.items || []).forEach((item) => {
-          if (!String(item.description || "").trim()) return;
-          if (!dayFields.some((day) => Math.abs(Number(item.netByDay && item.netByDay[day]) || 0) >= 0.05)) return;
-          const pair = pairDescRow(table, item);
-          if (!pair.row) {
-            out.missing += 1;
-            return;
-          }
-          if (normDesc(pair.row.description) === normDesc(item.description)) {
-            out.already += 1;
-            claimed.add(pair.row);
-            return;
-          }
-          if (pair.ambiguous || claimed.has(pair.row)) {
-            out.conflict += 1;
-            return;
-          }
-          claimed.add(pair.row);
-          out.rows += 1;
-        });
-        return out;
-      }
-
-      function refreshDescBar() {
-        const hasPlan = Boolean(currentPlan && currentPlan.weeks && currentPlan.weeks.length);
-        descBar.hidden = !hasPlan;
-        if (!hasPlan) return;
-        const page = pageWeekInfo();
-        const week = currentPlan.weeks.find((item) => item.weekEnd === page.weekEnd);
-        const parts = [];
-        const hasNew = Boolean(String(descRule.to || "").trim());
-        if (!hasNew) parts.push("填「新文字」后自动改写宽表（只动描述，工时不变）");
-        if (descRule.mode === "replace" && !String(descRule.from || "").trim()) parts.push("查找替换还需要「旧文字」");
-        if (!week) {
-          parts.push(`当前页 ${weekLabel(page.weekEnd)} 不在宽表里`);
-        } else {
-          const stats = descPlanStats(week);
-          if (stats.rows) parts.push(`${weekLabel(week.weekEnd)} · 将改 ${stats.rows} 行描述`);
-          if (stats.already) parts.push(`已是目标 ${stats.already} 行`);
-          if (stats.conflict) parts.push(`找到多行 ${stats.conflict} 项`);
-          if (stats.missing) parts.push(`找不到 ${stats.missing} 项`);
-          if (hasNew && !stats.rows && !stats.already && !stats.missing && !stats.conflict) parts.push(`${weekLabel(week.weekEnd)} · 没有可改的描述`);
-        }
-        descScopeEl.textContent = parts.join(" · ");
-        descScopeEl.title = descScopeEl.textContent;
-      }
-
-      function persistInput(text) {
-        if (persistTimer) clearTimeout(persistTimer);
-        persistTimer = setTimeout(() => {
-          persistTimer = null;
-          try {
-            if (String(text || "").trim()) sessionStorage.setItem(STORAGE_KEY, text);
-            else sessionStorage.removeItem(STORAGE_KEY);
-          } catch {}
-        }, 300);
-      }
-
-      function restoreInput() {
-        try {
-          const saved = sessionStorage.getItem(STORAGE_KEY);
-          if (saved && saved.trim() && looksLikeTimesheetClipboard(saved)) {
-            applyClipboardText(saved, "上次数据");
-            return;
-          }
-        } catch {}
-        updatePlanFromText("");
-      }
-
-      function scheduleFieldCheck(text) {
-        if (fieldTimer) clearTimeout(fieldTimer);
-        fieldTimer = setTimeout(() => {
-          fieldTimer = null;
-          if (!hasTimesheetVm()) {
-            fieldCheck.hidden = true;
-            return;
-          }
-          runFieldCheck(text, { autoFix: false });
-        }, 700);
-      }
-
-      async function runFieldCheck(text, options = {}) {
-        const trimmed = String(text || "").trim();
-        fieldCheckToken += 1;
-        const token = fieldCheckToken;
-        if (!trimmed) {
-          pendingFieldIssues = [];
-          fieldBusy = false;
-          fieldCheck.hidden = true;
-          fieldCheck.innerHTML = "";
-          return null;
-        }
-        fieldBusy = true;
-        fieldCheck.hidden = false;
-        fieldCheck.innerHTML = '<div class="field-check-head"><b>字段体检</b><span class="field-check-state">正在按你的 TIM 清单核对…</span></div>';
-        let result;
-        try {
-          result = await inspectSheet(trimmed);
-        } catch (err) {
-          result = {
-            rows: [],
-            issues: [],
-            fixes: [],
-            skipped: String(err && err.message || err),
-            retryable: true
-          };
-        }
-        if (token !== fieldCheckToken) return result;
-        fieldBusy = false;
-        if (!result.skipped && options.autoFix && result.fixes.length && textarea.value.trim() === trimmed) {
-          applyFixesToText(result);
-          return runFieldCheck(textarea.value, { autoFix: false });
-        }
-        pendingFieldIssues = result.issues.filter((issue) => issue.kind === "value");
-        renderFieldCheck(result);
-        return result;
-      }
-
-      function applyFixesToText(result) {
-        const rows = result.rows.map((row) => row.slice());
-        result.fixes.forEach((fix) => {
-          if (rows[fix.rowIndex] && fix.colIndex >= 0) rows[fix.rowIndex][fix.colIndex] = fix.to;
-        });
-        const newText = sheetTextFromRows(rows);
-        if (!newText.trim() || newText.trim() === textarea.value.trim()) return;
-        textarea.value = newText;
-        lastClipboardText = newText;
-        pendingDuplicateSignature = "";
-        updatePlanFromText(newText);
-        renderRawGrid(newText);
-        persistInput(newText);
-        const sample = result.fixes.slice(0, 3).map((fix) => `${fix.field}「${fix.from || "空"}→${fix.to}」`).join("、");
-        setStatus(`已自动修正 ${result.fixes.length} 处字段（${sample}${result.fixes.length > 3 ? " 等" : ""}），其余见下方体检。`, "ok");
-      }
-
-      function applyCellFix(rowIndex, colIndex, value) {
-        const rows = splitSheetRows(textarea.value);
-        if (!rows[rowIndex]) return;
-        rows[rowIndex][colIndex] = value;
-        const newText = sheetTextFromRows(rows);
-        textarea.value = newText;
-        lastClipboardText = newText;
-        pendingDuplicateSignature = "";
-        updatePlanFromText(newText);
-        renderRawGrid(newText);
-        persistInput(newText);
-        runFieldCheck(newText, { autoFix: false });
-      }
-
-      function renderFieldCheck(result) {
-        if (result.skipped) {
-          const retry = result.retryable ? '<button type="button" data-field-action="retry">重试核对</button>' : "";
-          fieldCheck.hidden = false;
-          fieldCheck.innerHTML = `<div class="field-check-head"><b>字段体检</b><span class="field-check-state warn">${escapeHtml(result.skipped)}</span>${retry}</div>`;
-          const retryButton = fieldCheck.querySelector('[data-field-action="retry"]');
-          if (retryButton) retryButton.addEventListener("click", () => runFieldCheck(textarea.value, { autoFix: false }));
-          return;
-        }
-        const issues = result.issues || [];
-        const blocking = issues.filter((issue) => issue.kind === "value").length;
-        const descs = issues.filter((issue) => issue.kind === "desc").length;
-        const warns = issues.filter((issue) => issue.kind === "warn").length;
-        const stateText = blocking ?
-          `待修正 ${blocking} 处，处理完才能应用` :
-          (descs ? `编号/活动与 TIM 一致；${descs} 条描述要改` : (warns ? `${warns} 条提醒` : "字段与 TIM 一致"));
-        const stateClass = blocking ? "error" : (descs || warns ? "warn" : "ok");
-        const head = `<div class="field-check-head"><b>字段体检</b><span class="field-check-state ${stateClass}">${escapeHtml(stateText)}</span>${blocking ? '<button type="button" data-field-action="auto">自动修正</button>' : ""}</div>`;
-        const items = issues.slice(0, 12).map((issue) => {
-          const title = `${issue.rowNo ? `第 ${issue.rowNo} 行 · ` : ""}${escapeHtml(issue.field || "字段")}`;
-          if (issue.kind === "desc") {
-            return `<div class="field-issue"><div class="field-issue-head">${title}</div><div class="field-issue-note strong">${escapeHtml(issue.note)}：${escapeHtml(String(issue.value || "").slice(0, 60))}</div></div>`;
-          }
-          if (issue.kind === "warn") {
-            return `<div class="field-issue"><div class="field-issue-head">${title}</div><div class="field-issue-note">${escapeHtml(issue.note)}</div></div>`;
-          }
-          const options = issue.options || [];
-          const select = options.length ?
-            `<select data-fix="${issue.rowIndex}:${issue.colIndex}"><option value="">选择 TIM 里的有效值…</option>${options.map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join("")}</select>` :
-            "";
-          return `<div class="field-issue"><div class="field-issue-head">${title} ${issue.value ? `<code>${escapeHtml(String(issue.value))}</code>` : ""}</div><div class="field-issue-body">${select}<span class="field-issue-note">${escapeHtml(issue.note || "")}</span></div></div>`;
-        }).join("");
-        const more = issues.length > 12 ? `<div class="field-issue-note">还有 ${issues.length - 12} 条，先处理上面的。</div>` : "";
-        fieldCheck.hidden = false;
-        fieldCheck.innerHTML = head + items + more;
-        fieldCheck.querySelectorAll("select[data-fix]").forEach((select) => {
-          select.addEventListener("change", () => {
-            if (!select.value) return;
-            const [rowIndex, colIndex] = select.dataset.fix.split(":").map(Number);
-            applyCellFix(rowIndex, colIndex, select.value);
-          });
-        });
-        const autoButton = fieldCheck.querySelector('[data-field-action="auto"]');
-        if (autoButton) autoButton.addEventListener("click", () => runFieldCheck(textarea.value, { autoFix: true }));
-      }
-
-      function tableWeekTotal() {
-        try {
-          const vm = findTimesheetVm();
-          const rows = Array.isArray(vm.$data.tableData) ? vm.$data.tableData : [];
-          return round1(rows.reduce((sum, row) => sum + (isBlankRow(row) ? 0 : dayFields.reduce((acc, day) => acc + parseNumber(row[day]), 0)), 0));
-        } catch {
-          return 0;
-        }
-      }
-
-      function verifyAppliedWeek(result) {
-        setTimeout(() => {
-          try {
-            const lost = (result.changeCells || []).filter((cell) => Math.abs(parseNumber(cell.row[cell.day]) - cell.to) >= 0.05);
-            const lostDesc = (result.descChangeCells || []).filter((cell) => normDesc(cell.row.description) !== normDesc(cell.to));
-            const actual = tableWeekTotal();
-            const diff = round1(actual - result.expectedTotal);
-            if (!lost.length && !lostDesc.length && Math.abs(diff) < 0.1) return;
-            const parts = [];
-            if (lost.length) parts.push(`${lost.length} 处修改没有留在页面上`);
-            if (lostDesc.length) parts.push(`${lostDesc.length} 行描述没有留在页面上`);
-            if (Math.abs(diff) >= 0.1) parts.push(`本周合计 ${actual.toFixed(1)}h，预期 ${result.expectedTotal.toFixed(1)}h`);
-            setStatus(`注意：${parts.join("；")}。可能有字段没被 TIM 接受，先别保存，回到「字段体检」核对。`, "error");
-          } catch {}
-        }, 350);
-      }
-
-      function setFillState(stateName, text) {
-        fillButton.disabled = stateName === "loading";
-        fillButton.classList.toggle("success", stateName === "success");
-        fillButton.classList.toggle("error", stateName === "error");
-        if (stateName === "loading") {
-          fillButton.innerHTML = '<span class="spinner"></span><span>正在填写...</span>';
-        } else if (stateName === "success") {
-          fillButton.innerHTML = '<span>已填写到页面</span>';
-        } else if (stateName === "error") {
-          fillButton.innerHTML = `<span>${escapeHtml(text || "填写失败，重试")}</span>`;
-        } else if (stateName === "confirmDuplicate") {
-          fillButton.innerHTML = '<span>确认仍然填入</span>';
-        } else if (stateName === "confirmApply") {
-          fillButton.innerHTML = '<span>确认应用修改</span>';
-        } else {
-          fillButton.innerHTML = `<span>${escapeHtml(defaultFillLabel())}</span>`;
-        }
-      }
-
-      function renderPastePrompt() {
-        pasteZone.classList.remove("has-data");
-        pasteZone.innerHTML = '<span class="paste-icon" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H7.5A2.5 2.5 0 0 0 5 6.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6.5A2.5 2.5 0 0 0 16.5 4H15"></path><path d="M9 4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6H9z"></path><path d="M8.5 11h7"></path><path d="M8.5 15h5"></path></svg></span><strong>点击此处，然后按 Ctrl+V 粘贴</strong><span>支持带表头或不带表头的 Excel 区域</span>';
-      }
-
-      function columnName(index) {
-        let n = index + 1;
-        let text = "";
-        while (n > 0) {
-          const mod = (n - 1) % 26;
-          text = String.fromCharCode(65 + mod) + text;
-          n = Math.floor((n - mod) / 26);
-        }
-        return text;
-      }
-
-      function rowsFromText(text) {
-        return String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter((line) => line.length).map((line) => splitLine(line));
-      }
-
-      function hasHeaderRow(rows) {
-        const normalizedFirstRow = rows[0]?.map(normalizeHeader) || [];
-        return normalizedFirstRow.some((header) => /timetype|^type$|engcode|engagement|project|activity|loc1|loc2|description|desc|thu|fri|mon|tue|wed|sat|sun|transactiondate|chargehours|weekend/.test(header));
-      }
-
       function hasTimesheetHeader(rows) {
         const normalizedFirstRow = rows[0]?.map(normalizeHeader) || [];
         const hasEngCode = normalizedFirstRow.some((header) => /^engcode$|^engagement$|^engagementcode$|^project$|^projectcode$/.test(header));
@@ -3652,131 +3087,246 @@ void((() => {
         return Boolean(projectCodeFrom(row[0]) && row[1] && row.length >= 6 && hasTimesheetHours(row, 5));
       }
 
-      function looksLikeTimesheetClipboard(text) {
-        const rows = rowsFromText(text).filter((row) => row.some((cell) => String(cell || "").trim()));
-        if (!rows.length) return false;
-        if (hasTimesheetHeader(rows)) {
-          if (parseDatedSheet(text).length) return true;
-          return parseExcel(text).some((entry) => entry.engCode || Object.values(entry.hoursByDay).some((value) => parseNumber(value) > 0));
+      function renderFieldCheck(result) {
+        if (result.skipped) {
+          const retry = result.retryable ? '<button type="button" data-field-action="retry">重试核对</button>' : "";
+          fieldCheck.hidden = false;
+          fieldCheck.innerHTML = `<div class="field-check-head"><b>字段体检</b><span class="field-check-state warn">${escapeHtml(result.skipped)}</span>${retry}</div>`;
+          const retryButton = fieldCheck.querySelector('[data-field-action="retry"]');
+          if (retryButton) retryButton.addEventListener("click", () => retryCheck());
+          return;
         }
-        if (rows.some(looksLikeFullTemplateRow)) return true;
-        return rows.some(looksLikeCompactTimesheetRow);
-      }
-
-      function rowHour(row, day) {
-        return parseNumber(row?.hoursByDay ? row.hoursByDay[day] : row?.[day]);
-      }
-
-      function summarizeHours(rows) {
-        const summary = {
-          rows: rows.length,
-          total: 0,
-          weekday: 0,
-          weekend: 0,
-          byType: {
-            P: 0,
-            C: 0,
-            N: 0
-          },
-          uniqueEngCodes: new Set(),
-        };
-        rows.forEach((row) => {
-          if (row?.engCode) summary.uniqueEngCodes.add(String(row.engCode));
-          dayFields.forEach((day) => {
-            const hours = rowHour(row, day);
-            summary.total += hours;
-            if (day === "saturday" || day === "sunday") summary.weekend += hours;
-            else summary.weekday += hours;
-            const type = normalizeType(row?.type);
-            if (Object.prototype.hasOwnProperty.call(summary.byType, type)) summary.byType[type] += hours;
+        const issues = result.issues || [];
+        const blocking = issues.filter((issue) => issue.kind === "value").length;
+        const descs = issues.filter((issue) => issue.kind === "desc").length;
+        const warns = issues.filter((issue) => issue.kind === "warn").length;
+        const stateText = blocking ?
+          `待修正 ${blocking} 处，处理完才能应用` :
+          (descs ? `编号/活动与 TIM 一致；${descs} 条描述要改` : (warns ? `${warns} 条提醒` : "字段与 TIM 一致"));
+        const stateClass = blocking ? "error" : (descs || warns ? "warn" : "ok");
+        const head = `<div class="field-check-head"><b>字段体检</b><span class="field-check-state ${stateClass}">${escapeHtml(stateText)}</span>${blocking ? '<button type="button" data-field-action="auto">重新核对</button>' : ""}</div>`;
+        const items = issues.slice().sort((a,b) => Number(b.kind === "value") - Number(a.kind === "value")).slice(0, 12).map((issue) => {
+          const title = `${issue.rowNo ? `第 ${issue.rowNo} 行 · ` : ""}${escapeHtml(issue.field || "字段")}`;
+          if (issue.kind === "desc") {
+            return `<div class="field-issue"><div class="field-issue-head">${title}</div><div class="field-issue-note strong">${escapeHtml(issue.note)}：${escapeHtml(String(issue.value || "").slice(0, 60))}</div></div>`;
+          }
+          if (issue.kind === "warn") {
+            return `<div class="field-issue"><div class="field-issue-head">${title}</div><div class="field-issue-note">${escapeHtml(issue.note)}</div></div>`;
+          }
+          const options = issue.options || [];
+          const select = options.length && issue.colIndex >= 0 ?
+            `<select data-fix="${issue.rowIndex}:${issue.colIndex}"><option value="">选择 TIM 里的有效值…</option>${options.map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join("")}</select>` :
+            "";
+          return `<div class="field-issue"><div class="field-issue-head">${title} ${issue.value ? `<code>${escapeHtml(String(issue.value))}</code>` : ""}</div><div class="field-issue-body">${select}<span class="field-issue-note">${escapeHtml(issue.note || "")}</span></div></div>`;
+        }).join("");
+        const more = issues.length > 12 ? `<div class="field-issue-note">还有 ${issues.length - 12} 条，先处理上面的。</div>` : "";
+        fieldCheck.hidden = false;
+        fieldCheck.innerHTML = head + items + more;
+        fieldCheck.querySelectorAll("select[data-fix]").forEach((select) => {
+          select.addEventListener("change", () => {
+            if (!select.value) return;
+            const [rowIndex, colIndex] = select.dataset.fix.split(":").map(Number);
+            applyCellFix(rowIndex, colIndex, select.value);
           });
         });
-        return summary;
+        const autoButton = fieldCheck.querySelector('[data-field-action="auto"]');
+        if (autoButton) autoButton.addEventListener("click", () => retryCheck());
       }
 
-      function formatHours(value) {
-        return Number(value || 0).toFixed(1);
+
+      function canReadSheet(text) {
+        const rows = splitSheetRows(text);
+        return hasTimesheetHeader(rows) || rows.some(looksLikeFullTemplateRow) || rows.some(looksLikeCompactTimesheetRow);
+      }
+      function storeText(value) {
+        inputText = value;
+        try {
+          if (value.trim()) sessionStorage.setItem(STORAGE_KEY, value);
+          else sessionStorage.removeItem(STORAGE_KEY);
+        } catch {}
+      }
+      function readText() {
+        try { return sessionStorage.getItem(STORAGE_KEY) || ""; } catch { return ""; }
+      }
+      function storeOptions() {
+        if (!plan?.weeks.length) return writeSession(prefix + "choices", null);
+        const choices = plan.weeks.map((week) => ({
+          end: week.weekEnd, source: planWeekSig(week, true),
+          selections: itemsOf(week).map((item) => ({
+            from: rowSignature(originalOf(item)), match: item.match, override: item.override,
+          })).filter((opt) => opt.match || opt.override),
+        })).filter((entry) => entry.selections.length);
+        writeSession(prefix + "choices", choices.length ? choices : null);
+      }
+      function rebuildPlan(text, restore) {
+        plan = buildPlan(text, descRuleTransform);
+        const choices = restore ? readSession(prefix + "choices", []) : [];
+        for (const week of plan.weeks) {
+          const saved = choices.find((opt) => opt.end === week.weekEnd && opt.source === planWeekSig(week, true));
+          if (!saved) continue;
+          for (const item of itemsOf(week)) {
+            const index = saved.selections.findIndex((opt) => opt.from === rowSignature(originalOf(item)));
+            if (index < 0) continue;
+            const [opt] = saved.selections.splice(index, 1);
+            if (opt.match) item.match = opt.match;
+            if (opt.override) item.override = opt.override;
+          }
+        }
+        const available = (date) => plan.weeks.find((w) => w.weekEnd === date);
+        focusWeek = (available(current?.end) || available(focusWeek) || plan.weeks[0])?.weekEnd || "";
+      }
+      function noFieldIssues() {
+        return !fieldBusy && !inputError && !fields?.issues?.some((it) => it.kind === "value");
+      }
+      function resetInputState() {
+        importId++;
+        clearTimeout(descRuleTimer);
+        carry = plan = fields = null;
+        fixes = [];
+        inputError = pendingPaste = "";
+        fieldBusy = false;
+        viewMode = "plan";
+        expandedTargets.clear();
+        duplicateChoices.clear();
+        openDetails.clear();
+        $(".clipboard-choice").hidden = true;
+        fieldCheck.hidden = true;
+        fieldCheck.replaceChildren();
+        descBar.open = false;
+        bump();
+      }
+      function clearInput() {
+        stopRun();
+        resetInputState();
+        storeText("");
+        storeOptions();
+        writeSession(DESC_RULE_KEY, null);
+        descRule = { mode: "replace", from: "", to: "" };
+        loadDescRule();
+        batch = null;
+        writeSession(prefix + "queue", null);
+        resetTop();
+      }
+      async function importText(text, restore = false) {
+        if (!restore) stopRun();
+        if (!restore && verification?.verified) {
+          storeProof(null);
+        }
+        resetInputState();
+        const token = importId;
+        batch = null;
+        storeText(text);
+        if (!restore) storeOptions();
+        try {
+          rebuildPlan(text, restore);
+          if (plan.mode === "empty") { refreshBatch(); return; }
+          fieldBusy = true;
+          render();
+          const inspected = await inspectSheet(text);
+          if (!active || token !== importId) return;
+          fields = inspected;
+          fixes = fields.fixes.filter((fix) => fix.colIndex >= 0);
+          if (fixes.length) {
+            const rows = fields.rows.map((row) => row.slice());
+            for (const f of fixes) rows[f.rowIndex][f.colIndex] = f.to;
+            const fixed = sheetTextFromRows(rows);
+            if (fixed !== text) {
+              storeText(fixed);
+              rebuildPlan(fixed, restore);
+              const finalFields = await inspectSheet(fixed);
+              if (!active || token !== importId) return;
+              fields = finalFields;
+            }
+          }
+          if (fields.issues.length || fields.retryable) renderFieldCheck(fields);
+        } catch (err) {
+          if (!active || token !== importId) return;
+          plan = null;
+          inputError = err.message || String(err);
+        } finally {
+          if (active && token === importId) {
+            fieldBusy = false;
+            if (plan?.weeks.length > 1 && !restore) setHistory(true, false);
+            refreshBatch(restore);
+            render();
+            resetTop();
+          }
+        }
+      }
+      function applyCellFix(rowIndex, colIndex, value) {
+        const rows = splitSheetRows(inputText);
+        if (!rows[rowIndex] || colIndex < 0) return;
+        rows[rowIndex][colIndex] = value;
+        importText(sheetTextFromRows(rows));
+      }
+      function retryCheck() {
+        state.myEng.loadedAt = 0;
+        for (const cache of Object.values(state.cache)) cache.clear();
+        seenLookups.clear();
+        rowLookupState.failed.clear();
+        return importText(inputText, true);
       }
 
-      function summaryHtml(rows, title = "填入前汇总") {
-        if (!rows.length) return "";
-        const summary = summarizeHours(rows);
-        const card = (label, value, className = "") => `<div class="summary-card ${className}"><span>${label}</span><strong>${value}</strong></div>`;
-        return `        <div class="summary">          <div class="summary-title">${escapeHtml(title)}（${summary.rows} 行，${summary.uniqueEngCodes.size} 个 EngCode）</div>          <div class="summary-equation" aria-label="总小时等于工作日加周末，等于 P 加 C 加 N">            ${card("总小时", formatHours(summary.total), "summary-card--total")}            <span class="summary-op" aria-hidden="true">=</span>            ${card("工作日", formatHours(summary.weekday))}            <span class="summary-op" aria-hidden="true">+</span>            ${card("周末", formatHours(summary.weekend))}            <span class="summary-op" aria-hidden="true">=</span>            ${card("P 小时", formatHours(summary.byType.P))}            <span class="summary-op" aria-hidden="true">+</span>            ${card("C 小时", formatHours(summary.byType.C))}            <span class="summary-op" aria-hidden="true">+</span>            ${card("N 小时", formatHours(summary.byType.N))}          </div>        </div>      `;
+      function receiveText(raw, explicit, replace = false) {
+        if (!raw || !raw.trim() || !active) return;
+        const text = raw.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+        if (!canReadSheet(text)) {
+          if (explicit) setStatus("没有识别出工时表，请复制 Excel 表头和数据行。", "warn");
+          return;
+        }
+        lastClipboardText = text;
+        if (text === inputText && !replace && !verification?.verified) {
+          if (explicit) setStatus("已识别相同数据，当前预览已保留，未重复填入。");
+          return;
+        }
+        if (busy || dirty() || waiting() || (!replace && (carry || userOptions() || run || (!explicit && (inputText || viewMode === "rows"))))) {
+          pendingPaste = text;
+          $(".clipboard-choice").hidden = false;
+          setStatus(waiting() ? "请先在 TIM 保存并核对本周，再替换预览。" :
+            dirty() ? "请先应用或放弃本周编辑。" : "已保留当前内容，可在上方选择是否替换。", "warn");
+          resetTop();
+          return;
+        }
+        importText(text);
+      }
+      async function readClipboard(explicit = false) {
+        if (clipBusy || !active || folded || (!explicit && (!autoClip || busy || document.hidden || !document.hasFocus()))) return;
+        clipBusy = true;
+        try {
+          if (!explicit) {
+            if (!navigator.clipboard?.readText || !navigator.permissions?.query) return;
+            const permission = await navigator.permissions.query({ name: "clipboard-read" });
+            if (permission.state !== "granted") return;
+          }
+          const raw = await navigator.clipboard.readText();
+          if (!active || folded || !explicit && !autoClip) return;
+          const text = raw.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+          if (explicit || text !== lastClipboardText) receiveText(text, explicit);
+          if (!raw.trim() && explicit) setStatus("剪贴板为空，请复制 Excel 区域后按 Ctrl+V。", "warn");
+        } catch {
+          if (explicit) setStatus("请在此处按 Ctrl+V 粘贴 Excel 工时。");
+        } finally { clipBusy = false; }
       }
 
-      function fillSignature(rows) {
-        return rows.map((row) => [row.type, row.engCode, row.activity, ...dayFields.map((day) => row[day] || ""), ].join("|")).join("\n");
+      function applyRule() {
+        clearTimeout(descRuleTimer);
+        descRule = { mode: descModeEl.value, from: descFromEl.value, to: descToEl.value };
+        descBar.classList.toggle("uniform", descRule.mode === "uniform");
+        storeDescRule();
+        if (!inputText || !plan?.weeks.length) return;
+        stopRun();
+        bump();
+        rebuildPlan(inputText, true);
+        refreshBatch();
+        render();
       }
-
-      function duplicateKey(row) {
-        return `${String(row?.engCode || "").trim()}|${String(row?.activity || "").trim()}`;
-      }
-
-      function detectDuplicateHours(rows) {
-        const vm = findTimesheetVm();
-        const existingRows = Array.isArray(vm.$data.tableData) ? vm.$data.tableData : [];
-        if (!existingRows.length) return [];
-        const labels = Object.fromEntries(currentWeekLabels().map((item) => [item.day, item.label]));
-        const existingByKey = new Map();
-        existingRows.forEach((row, index) => {
-          const key = duplicateKey(row);
-          if (key === "|") return;
-          if (!existingByKey.has(key)) existingByKey.set(key, []);
-          existingByKey.get(key).push({
-            row,
-            index
-          });
-        });
-        const duplicates = [];
-        rows.forEach((row, rowIndex) => {
-          const matches = existingByKey.get(duplicateKey(row)) || [];
-          matches.forEach(({
-            row: existing,
-            index
-          }) => {
-            dayFields.forEach((day) => {
-              if (rowHour(row, day) > 0 && rowHour(existing, day) > 0) {
-                duplicates.push({
-                  rowIndex: rowIndex + 1,
-                  existingIndex: index + 1,
-                  engCode: row.engCode,
-                  activity: row.activity,
-                  day,
-                  label: labels[day] || day,
-                  newHours: rowHour(row, day),
-                  existingHours: rowHour(existing, day),
-                });
-              }
-            });
-          });
-        });
-        return duplicates;
-      }
-
-      function duplicateMessage(duplicates) {
-        const sample = duplicates.slice(0, 3).map((item) => `${item.engCode}/${item.activity} ${item.label}`).join("；");
-        const suffix = duplicates.length > 3 ? ` 等 ${duplicates.length} 处` : ` ${duplicates.length} 处`;
-        return `可能重复：页面已有相同 EngCode + Activity + 日期小时（${sample}${suffix}）。确认无误后再点一次。`;
-      }
-
-      function targetBase(item) {
-        return {
-          timeType: item.timeType,
-          type: item.type,
-          engCode: item.engCode,
-          activity: item.activity,
-          description: item.description,
-        };
-      }
-
-      function targetDesired(item) {
-        return Object.assign(targetBase(item), item.override || {});
-      }
-
-      function activeTargetWeek() {
-        if (!currentPlan || currentPlan.mode !== "target") return null;
-        return currentPlan.weeks.find((week) => week.weekEnd === activeWeek) || currentPlan.weeks[0] || null;
+      function scheduleRule() {
+        if (busy) return;
+        stopRun();
+        bump();
+        fillButton.disabled = true;
+        clearTimeout(descRuleTimer);
+        descRuleTimer = setTimeout(applyRule, 220);
       }
 
       function engsForType(myEng, type) {
@@ -3787,193 +3337,6 @@ void((() => {
         });
         out.sort((a, b) => String(a.code).localeCompare(String(b.code)));
         return out;
-      }
-
-      function targetEditorHtml(item, index, desired) {
-        const myEng = state.myEng;
-        const engsReady = myEng.byCode.size > 0;
-        const fieldAttr = (field) => `data-target-field="${field}" data-target-index="${index}"`;
-        const typeOptions = ["P", "C", "N"].map((type) => `<option value="${type}" ${desired.type === type ? "selected" : ""}>${escapeHtml(TYPE_LABELS[type] || type)}</option>`).join("");
-        const engs = engsReady ? engsForType(myEng, desired.type) : [];
-        const engFallback = !engs.some((hit) => hit.code === String(desired.engCode)) ? `<option value="${escapeHtml(desired.engCode)}" selected>${escapeHtml(desired.engCode)}（当前值）</option>` : "";
-        const engOptions = engFallback + engs.map((hit) => `<option value="${escapeHtml(hit.code)}" ${String(desired.engCode) === hit.code ? "selected" : ""}>${escapeHtml(hit.code)} — ${escapeHtml(hit.name || "(无名称)")}</option>`).join("");
-        const lookup = state.cache.lookups.get(`${desired.type}:${desired.engCode}`);
-        const activities = Array.isArray(lookup && lookup.engActivities) ? lookup.engActivities : [];
-        const actCodes = activities.map((act) => String(act.code || act.name || "").trim()).filter(Boolean);
-        const actFallback = !actCodes.includes(String(desired.activity)) ? `<option value="${escapeHtml(desired.activity)}" selected>${escapeHtml(desired.activity)}（当前值）</option>` : "";
-        const actOptions = actFallback + activities.map((act) => {
-          const code = String(act.code || act.name || "").trim();
-          if (!code) return "";
-          const desc = act.description ? ` — ${String(act.description).slice(0, 40)}` : "";
-          return `<option value="${escapeHtml(code)}" ${String(desired.activity) === code ? "selected" : ""}>${escapeHtml(code + desc)}</option>`;
-        }).join("");
-        const timeTypes = currentTimeTypes();
-        const ttFallback = !timeTypes.some((tt) => tt.value === String(desired.timeType)) ? `<option value="${escapeHtml(desired.timeType)}" selected>${escapeHtml(desired.timeType)}（当前值）</option>` : "";
-        const ttOptions = ttFallback + timeTypes.map((tt) => `<option value="${escapeHtml(tt.value)}" ${String(desired.timeType) === tt.value ? "selected" : ""}>${escapeHtml(tt.value)} — ${escapeHtml(tt.label)}</option>`).join("");
-        const descRule = descriptionMatcher();
-        const descBad = Boolean(desired.description) && Boolean(descRule) && !descRule.test(String(desired.description));
-        const note = !engsReady ? "正在读取你的 engagement 清单…" : (!lookup ? "正在读取活动清单…" : (descBad ? "描述里有 TIM 不允许的字符，保存会报错。" : ""));
-        return `<div class="target-editor">
-          <label>Type<select ${fieldAttr("type")}>${typeOptions}</select></label>
-          <label>Time Type<select ${fieldAttr("timeType")}>${ttOptions}</select></label>
-          <label>Engagement<select ${fieldAttr("engCode")}>${engOptions}</select></label>
-          <label>Activity<select ${fieldAttr("activity")}>${actOptions}</select></label>
-          <label class="wide">Description<input type="text" value="${escapeHtml(desired.description || "")}" ${fieldAttr("description")} spellcheck="false"></label>
-          ${note ? `<div class="target-note wide">${escapeHtml(note)}</div>` : ""}
-          <button type="button" class="wide" data-target-action="reset" data-target-index="${index}">改回原来的项目/活动</button>
-        </div>`;
-      }
-
-      function targetItemHtml(week, item, index) {
-        const desired = targetDesired(item);
-        const key = `${week.weekEnd}:${index}`;
-        const expanded = targetState.expanded.has(key);
-        const changed = Boolean(item.override && Object.keys(item.override).length);
-        const labels = Object.fromEntries(currentWeekLabels().map((entry) => [entry.day, entry.label]));
-        const outOnly = parseNumber(item.plus) <= 0.049;
-        const days = dayFields
-          .filter((day) => Math.abs(item.netByDay[day] || 0) >= 0.05)
-          .map((day) => `${labels[day] || day} ${item.netByDay[day] > 0 ? "+" : ""}${round1(item.netByDay[day]).toFixed(1)}`)
-          .join(" · ") + (outOnly ? " · 转出记录（工时换到别处）" : "");
-        const plus = item.plus > 0.049 ? `<span class="target-hours">+${item.plus.toFixed(1)}h</span>` : "";
-        const minus = item.minus < -0.049 ? `<span class="target-hours negative" title="转出：工时已换到别的 code/活动（转入记录可能在同周、也可能在别的周）；页面还有这一项的旧行就扣掉，没有就无需处理">${item.minus.toFixed(1)}h</span>` : "";
-        const descFrom = String(item.descriptionFrom || "");
-        const descLine = descFrom ? `<div class="target-desc" title="${escapeHtml(descFrom)} → ${escapeHtml(item.description || "")}">描述改成：${escapeHtml(clipText(descFrom))} → ${escapeHtml(clipText(item.description || ""))}</div>` : "";
-        return `<div class="target-item ${changed ? "changed" : ""}">
-          <div class="target-line">
-            ${plus}${minus}
-            <span class="target-name" title="${escapeHtml(desired.description || "")}"><code>${escapeHtml(desired.engCode)}</code> · ${escapeHtml(desired.activity)} · ${escapeHtml(desired.type)}/${escapeHtml(desired.timeType)}${changed ? " · 已换成" : ""}</span>
-            <span class="target-days">${escapeHtml(days)}</span>
-            <button type="button" data-target-action="edit" data-target-index="${index}">${expanded ? "收起" : "换项目/活动"}</button>
-          </div>
-          ${descLine}
-          ${expanded ? targetEditorHtml(item, index, desired) : ""}
-        </div>`;
-      }
-
-      async function ensureTargetEditorData(week) {
-        if (!targetState.expanded.size) return;
-        let needRender = false;
-        try {
-          if (!state.myEng.byCode.size) {
-            const myEng = await loadMyEngLists(false);
-            needRender = myEng.byCode.size > 0;
-          }
-        } catch {}
-        const pending = [];
-        week.items.forEach((item, index) => {
-          if (!targetState.expanded.has(`${week.weekEnd}:${index}`)) return;
-          const desired = targetDesired(item);
-          const key = `${desired.type}:${desired.engCode}`;
-          if (state.cache.lookups.has(key) || targetState.loading.has(key) || targetState.failed.has(key)) return;
-          targetState.loading.add(key);
-          pending.push({
-            key,
-            type: desired.type,
-            engCode: desired.engCode,
-          });
-        });
-        if (pending.length) {
-          await Promise.all(pending.map(async (job) => {
-            try {
-              await getLookup(job.type, job.engCode);
-            } catch {
-              targetState.failed.add(job.key);
-            }
-            targetState.loading.delete(job.key);
-          }));
-          needRender = true;
-        }
-        if (needRender && currentPlan && currentPlan.mode === "target" && activeTargetWeek() === week) renderTargetPreview();
-      }
-
-      function renderTargetPreview() {
-        const week = activeTargetWeek();
-        if (!week) return;
-        if (activeWeek !== week.weekEnd) activeWeek = week.weekEnd;
-        const page = pageWeekInfo();
-        pasteZone.classList.add("has-data");
-        pasteZone.innerHTML = '<span class="paste-icon" aria-hidden="true">✓</span><strong>修订数据已识别</strong>';
-        setReadBadge(week.items.length, 7 + dayFields.length);
-        const pageOk = week.weekEnd === page.weekEnd;
-        const descStats = descPlanStats(week);
-        const descNote = descStats.rows ? ` · 将改 ${descStats.rows} 行描述` : "";
-        const writeH = round1(week.items.reduce((sum, item) => sum + Math.max(0, parseNumber(item.total)), 0));
-        const outN = week.items.filter((item) => parseNumber(item.plus) <= 0.049).length;
-        const head = `<div class="summary"><div class="summary-title">本周 ${week.items.length} 项${writeH > 0.049 ? ` · 写入 ${writeH.toFixed(1)}h` : ""}${outN ? ` · ${outN} 项转出记录（工时已换到别处）` : ""}${descNote}${pageOk ? " · 当前页一致" : ` · 当前页是 ${escapeHtml(weekLabel(page.weekEnd))}，先在 TIM 切到这一周`}</div></div>`;
-        const items = week.items.slice(0, 60).map((item, index) => targetItemHtml(week, item, index)).join("");
-        const more = week.items.length > 60 ? `<div class="empty">还有 ${week.items.length - 60} 项未显示</div>` : "";
-        preview.innerHTML = `${head}<div class="table-scroll"><div class="target-list">${items}${more}</div></div>`;
-        ensureTargetEditorData(week);
-      }
-
-      function targetUpdateOverride(item, field, value) {
-        const base = targetBase(item);
-        const trimmed = String(value == null ? "" : value).trim();
-        item.override = item.override || {};
-        if (trimmed === String(base[field] == null ? "" : base[field]).trim()) delete item.override[field];
-        else item.override[field] = trimmed;
-        if (field === "type" || field === "engCode") delete item.override.activity;
-        if (!Object.keys(item.override).length) delete item.override;
-      }
-
-      preview.addEventListener("click", (event) => {
-        const button = event.target.closest("[data-target-action]");
-        if (!button || !preview.contains(button)) return;
-        const week = activeTargetWeek();
-        if (!week) return;
-        const index = Number(button.dataset.targetIndex);
-        const item = week.items[index];
-        if (!item) return;
-        const key = `${week.weekEnd}:${index}`;
-        if (button.dataset.targetAction === "edit") {
-          if (targetState.expanded.has(key)) targetState.expanded.delete(key);
-          else targetState.expanded.add(key);
-          renderTargetPreview();
-          return;
-        }
-        if (button.dataset.targetAction === "reset") {
-          delete item.override;
-          pendingApplySignature = "";
-          renderTargetPreview();
-          setStatus("已改回原来的项目/活动，应用时按原样处理。", "");
-        }
-      });
-      preview.addEventListener("change", (event) => {
-        const control = event.target.closest("[data-target-field]");
-        if (!control || !preview.contains(control)) return;
-        const week = activeTargetWeek();
-        if (!week) return;
-        const index = Number(control.dataset.targetIndex);
-        const item = week.items[index];
-        if (!item) return;
-        targetUpdateOverride(item, control.dataset.targetField, control.value);
-        pendingApplySignature = "";
-        renderTargetPreview();
-        const desired = targetDesired(item);
-        const changed = Boolean(item.override && Object.keys(item.override).length);
-        if (changed) setStatus(`已换成：应用时写到 ${desired.engCode} · ${desired.activity}；页面上找得到旧行就先扣掉原工时，再写到新的项目/活动。`, "");
-        else setStatus("字段已与原始数据一致。", "");
-      });
-
-      // ---- 本周全部行 / TIM 报错修正 ----
-      let viewMode = "plan";
-      const rowEdits = new Map();
-      const rowDeletes = new Set();
-      const rowLookupState = { loading: new Set(), failed: new Set(), lastEngLoad: 0 };
-      let errorHookOriginals = null;
-
-      function syncViewButtons() {
-        viewSwitch.querySelectorAll(".view-btn").forEach((btn) => {
-          btn.classList.toggle("active", btn.dataset.view === viewMode);
-        });
-      }
-
-      function setView(mode) {
-        viewMode = mode === "rows" ? "rows" : "plan";
-        syncViewButtons();
-        if (viewMode === "rows") renderRowsView();
-        else renderRawGrid(textarea.value || "");
       }
 
       function pageRows() {
@@ -4055,17 +3418,18 @@ void((() => {
 
       function noteSystemError(text, source) {
         const clean = String(text || "").replace(/\s+/g, " ").trim().slice(0, 500);
-        if (!clean) return;
+        if (!clean || !active) return;
         if (state.systemErrors.some((entry) => entry.text === clean)) return;
         state.systemErrors.push({ text: clean, source: source || "TIM", at: Date.now() });
         if (state.systemErrors.length > 6) state.systemErrors.splice(0, state.systemErrors.length - 6);
+        stopRun();
         renderSystemErrors();
         setStatus("TIM 返回报错，已抓到；点上方“查看并修正全部行”直接在面板里改，不用回 Excel。", "error");
         try {
           const tokens = systemErrorTokens();
           const rows = pageRows().filter((row) => !isBlankRow(row));
           const hit = tokens.length && rows.some((row) => rowHitTokens(row, tokens));
-          if (viewMode === "rows") renderRowsView();
+          if (viewMode === "rows") render();
           else if (hit) setView("rows");
         } catch {}
       }
@@ -4100,7 +3464,7 @@ void((() => {
           XMLHttpRequest.prototype.send = function (...args) {
             try {
               const method = String(this.__bomMethod || "").toUpperCase();
-              if (watchUrl(this.__bomUrl) && (method === "POST" || method === "PUT" || method === "PATCH")) {
+              if (!this.__copilotRead && watchUrl(this.__bomUrl) && (method === "POST" || method === "PUT" || method === "PATCH")) {
                 this.addEventListener("loadend", () => {
                   try {
                     const body = String(this.responseText || "");
@@ -4174,63 +3538,6 @@ void((() => {
         return fallback + list.map((item) => `<option value="${escapeHtml(String(item.value))}" ${String(item.value) === currentText ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
       }
 
-      function rowCardHtml(row, index, labels, labelMap, tokens) {
-        const deleted = rowDeletes.has(row);
-        const typeVal = String(rowVal(row, "type") || "").trim();
-        const engList = engsForType(state.myEng, typeVal).map((hit) => ({ value: hit.code, label: `${hit.code} — ${hit.name || ""}`.trim() }));
-        const lookup = state.cache.lookups.get(`${typeVal}:${String(rowVal(row, "engCode") || "").trim()}`);
-        const activities = Array.isArray(lookup && lookup.engActivities) ? lookup.engActivities : [];
-        const actList = activities.map((act) => {
-          const code = String(act.code || act.name || "").trim();
-          return code ? { value: code, label: act.description ? `${code} — ${String(act.description).slice(0, 30)}` : code } : null;
-        }).filter(Boolean);
-        const ttList = currentTimeTypes().map((tt) => ({ value: tt.value, label: `${tt.value} — ${tt.label}` }));
-        const typeList = ["P", "C", "N"].map((type) => ({ value: type, label: TYPE_LABELS[type] || type }));
-        const total = rowTotalHours(row);
-        const patch = rowEdits.get(row);
-        const changed = Boolean(patch && Object.keys(patch).length) && !deleted;
-        const err = tokens.length > 0 && rowHitTokens(row, tokens);
-        const dayInputs = dayFields.map((day) => {
-          const inputId = `bom-row-${index}-${day}`;
-          const value = rowVal(row, day);
-          return `<label for="${inputId}">${escapeHtml(labelMap[day] || day.slice(0, 3))}<input id="${inputId}" type="number" step="0.5" min="0" max="24" value="${escapeHtml(String(value == null ? "" : value))}" data-row-field="${day}" data-row-index="${index}"></label>`;
-        }).join("");
-        return `<div class="ts-row ${err ? "row-error" : ""} ${deleted ? "row-deleted" : ""}">
-          <div class="ts-row-head">
-            <span class="ts-row-total ${total < 0.05 ? "zero" : ""}">${total ? total.toFixed(1) + "h" : "0h"}</span>
-            <span class="ts-row-state ${err ? "err" : ""}">${err ? "TIM 报错可能在这一行" : changed ? "已修改，未应用" : ""}</span>
-            <button type="button" data-row-action="delete" data-row-index="${index}">${deleted ? "撤销删除" : "删除此行"}</button>
-          </div>
-          <div class="ts-grid">
-            <label>Type<select data-row-field="type" data-row-index="${index}">${selectOptionsHtml(typeList, typeVal)}</select></label>
-            <label>Time Type<select data-row-field="timeType" data-row-index="${index}">${selectOptionsHtml(ttList, rowVal(row, "timeType"))}</select></label>
-            <label>Engagement<select data-row-field="engCode" data-row-index="${index}">${selectOptionsHtml(engList, rowVal(row, "engCode"))}</select></label>
-            <label>Activity<select data-row-field="activity" data-row-index="${index}">${selectOptionsHtml(actList, rowVal(row, "activity"))}</select></label>
-            <label class="wide">Description<input type="text" value="${escapeHtml(String(rowVal(row, "description") || ""))}" data-row-field="description" data-row-index="${index}" spellcheck="false"></label>
-          </div>
-          <div class="ts-days">${dayInputs}</div>
-        </div>`;
-      }
-
-      function renderRowsView() {
-        const table = pageRows();
-        const tokens = systemErrorTokens();
-        const labels = currentWeekLabels();
-        const labelMap = Object.fromEntries(labels.map((entry) => [entry.day, entry.label]));
-        const items = table.map((row, index) => ({ row, index })).filter(({ row }) => !isBlankRow(row));
-        renderSystemErrors();
-        if (!items.length) {
-          preview.innerHTML = '<div class="empty">本周页面上还没有行。先粘贴 Excel 填入，或点「沿用上周」。</div>';
-          return;
-        }
-        const editCount = [...rowEdits.keys()].filter((row) => table.includes(row) && !rowDeletes.has(row) && rowEdits.get(row) && Object.keys(rowEdits.get(row)).length).length;
-        const deleteCount = [...rowDeletes].filter((row) => table.includes(row)).length;
-        const head = `<div class="rows-head"><b>本周全部行</b><span>${items.length} 行 · 改完点下方“应用修改到页面”</span></div>`;
-        const list = items.map(({ row, index }) => rowCardHtml(row, index, labels, labelMap, tokens)).join("");
-        preview.innerHTML = `${head}<div class="table-scroll"><div class="rows-list">${list}</div></div><div class="rows-actions"><button type="button" data-row-action="apply" ${(editCount + deleteCount) ? "" : "disabled"}>应用修改到页面${(editCount + deleteCount) ? `（${editCount + deleteCount} 行）` : ""}</button><button type="button" data-row-action="discard" ${(editCount + deleteCount) ? "" : "disabled"}>放弃修改</button></div>`;
-        ensureRowsDictionaries(items);
-      }
-
       async function ensureRowsDictionaries(items) {
         if (viewMode !== "rows") return;
         let needRender = false;
@@ -4238,7 +3545,7 @@ void((() => {
           rowLookupState.lastEngLoad = Date.now();
           try {
             await loadMyEngLists(false);
-            needRender = state.myEng.byCode.size > 0;
+            needRender = true;
           } catch {}
         }
         const jobs = [];
@@ -4254,217 +3561,459 @@ void((() => {
             needRender = true;
           }).catch(() => {
             rowLookupState.failed.add(key);
+            needRender = true;
           }).finally(() => {
             rowLookupState.loading.delete(key);
           }));
         });
         if (jobs.length) await Promise.all(jobs);
-        if (needRender && viewMode === "rows") renderRowsView();
+        if (active && !busy && needRender && viewMode === "rows") redrawKeepingFocus();
       }
 
-      function refreshRowActions() {
-        const table = pageRows();
-        const editCount = [...rowEdits.keys()].filter((row) => table.includes(row) && !rowDeletes.has(row) && rowEdits.get(row) && Object.keys(rowEdits.get(row)).length).length;
-        const deleteCount = [...rowDeletes].filter((row) => table.includes(row)).length;
-        const count = editCount + deleteCount;
-        preview.querySelectorAll('[data-row-action="apply"]').forEach((btn) => {
-          btn.disabled = !count;
-          btn.textContent = count ? `应用修改到页面（${count} 行）` : "应用修改到页面";
+      function optionProblem(row) {
+        const hits = state.myEng.byCode.get(looseKey(row.engCode)) || [];
+        if (state.myEng.loadedAt && !hits.some((hit) => hit.type === row.type)) return `项目 ${row.engCode} 不在 ${row.type} 清单内，请重新选择。`;
+        const lookup = state.cache.lookups.get(`${row.type}:${row.engCode}`);
+        if (lookup && !lookup.engActivities?.some((a) => String(a.code) === String(row.activity))) {
+          return `项目 ${row.engCode} 不支持活动 ${row.activity || "（空）"}，请重新选择活动。`;
+        }
+        return "";
+      }
+
+      function loadOptions(row) {
+        const key = `${row.type}:${row.engCode}`;
+        if (!row.engCode || !row.type || seenLookups.has(key)) return;
+        const requests = [];
+        if (!state.myEng.loadedAt) requests.push(loadMyEngLists(false));
+        if (!state.cache.lookups.has(key)) requests.push(getLookup(row.type, row.engCode));
+        if (!requests.length) return;
+        seenLookups.add(key);
+        Promise.all(requests).then(() => {
+          if (active && !busy && viewMode === "plan") redrawKeepingFocus();
+        }).catch(() => {
+          rowLookupState.failed.add(key);
+          if (active && !busy) redrawKeepingFocus();
         });
-        preview.querySelectorAll('[data-row-action="discard"]').forEach((btn) => {
-          btn.disabled = !count;
-        });
       }
 
-      function applyRowEdits() {
-        const vm = findTimesheetVm();
-        const table = Array.isArray(vm.$data.tableData) ? vm.$data.tableData : null;
-        if (!table) throw new Error("TIM 表格未就绪");
-        const editedRows = [...rowEdits.entries()].filter(([row, patch]) => table.includes(row) && !rowDeletes.has(row) && patch && Object.keys(patch).length);
-        const deletedRows = [...rowDeletes].filter((row) => table.includes(row));
-        if (!editedRows.length && !deletedRows.length) return { changed: 0, deleted: 0, rows: 0 };
-        rememberWeekSnapshot(table);
-        pushUndoSnapshot(table);
-        let changed = 0;
-        editedRows.forEach(([row, patch]) => {
-          ["timeType", "type", "engCode", "activity", "description"].forEach((field) => {
-            if (!Object.prototype.hasOwnProperty.call(patch, field)) return;
-            const value = String(patch[field] == null ? "" : patch[field]).trim();
-            if (String(row[field] == null ? "" : row[field]).trim() === value) return;
-            if (vm.$set) vm.$set(row, field, value);
-            else row[field] = value;
-            changed += 1;
-          });
-          dayFields.forEach((day) => {
-            if (!Object.prototype.hasOwnProperty.call(patch, day)) return;
-            const raw = String(patch[day] == null ? "" : patch[day]).trim();
-            const num = raw ? Math.min(24, Math.max(0, parseNumber(raw))) : 0;
-            const next = num ? num.toFixed(1) : "";
-            if (String(row[day] == null ? "" : row[day]).trim() === next) return;
-            if (vm.$set) vm.$set(row, day, next);
-            else row[day] = next;
-            changed += 1;
-          });
-        });
-        let deleted = 0;
-        if (deletedRows.length) {
-          const keep = table.filter((row) => !rowDeletes.has(row));
-          if (vm.$set) vm.$set(vm.$data, "tableData", keep);
-          else vm.$data.tableData = keep;
-          keep.forEach((row, index) => {
-            if (vm.$set) vm.$set(row, "$index", index);
-            else row.$index = index;
-          });
-          deleted = deletedRows.length;
-          if (!keep.some(isBlankRow)) {
-            try { vm.addRow?.(); } catch {}
-          }
-        }
-        rowEdits.clear();
-        rowDeletes.clear();
-        refreshSummary();
-        return { changed, deleted, rows: editedRows.length };
+      function editor(row, index, role) {
+        const field = (name) => `data-${role}-field="${name}" data-${role}-index="${index}" id="cp-${role}-${index}-${name}"`;
+        const options = (name, label, list) => `<label>${label}<select ${field(name)}>${selectOptionsHtml(list, row[name])}</select></label>`;
+        const projects = engsForType(state.myEng, row.type).map((hit) => ({ value: hit.code, label: `${hit.code} · ${hit.name}` }));
+        const lookup = state.cache.lookups.get(`${row.type}:${row.engCode}`);
+        const activities = (lookup?.engActivities || []).map((item) => ({ value: item.code, label: `${item.code} · ${item.description || item.name || ""}` }));
+        const problem = optionProblem(row);
+        const unavailable = state.myEng.error || rowLookupState.failed.has(row.type + ":" + row.engCode) ||
+          (state.myEng.loadedAt && !state.myEng.byCode.size);
+        const hint = unavailable ? '项目或活动清单暂时不可用，已保留当前值。 <button type="button" data-action="reloadOptions">重试</button>' :
+          !state.myEng.loadedAt || !lookup ? "正在读取项目和活动清单…" : "";
+        const desc = descriptionMatcher();
+        const text = desc && row.description && !desc.test(row.description) ? "描述包含 TIM 不接受的字符，请检查。" : "";
+        return `<div class="ts-grid">
+          ${options("type", "项目类型", ["P","C","N"].map((value) => ({ value, label: TYPE_LABELS[value] })))}
+          ${options("timeType", "工时类型", currentTimeTypes().map((t) => ({ value: t.value, label: t.value + " · " + t.label })))}
+          ${options("engCode", "项目", projects)}
+          ${options("activity", "活动", activities)}
+          <label class="wide">工作描述<input type="text" value="${esc(row.description)}" ${field("description")} spellcheck="false"></label>
+          ${hint ? `<div class="muted wide">${hint}</div>` : ""}
+          ${(role === "row" && problem) || text ? `<div class="error wide">${esc(problem || text)}</div>` : ""}
+        </div>`;
+      }
+      function dayInputs(row, index, role) {
+        return `<div class="ts-days">${dayFields.map((day, i) => `<label>${dayNames[i]}<input type="text" inputmode="decimal"
+          aria-label="第 ${index + 1} 行${dayNames[i]}工时" value="${esc(row[day] ?? "")}" placeholder="–"
+          id="cp-${role}-${index}-${day}" data-${role}-field="${day}" data-${role}-index="${index}"></label>`).join("")}</div>`;
       }
 
-      function simulateSystemError(text) {
-        noteSystemError(text || "测试：字段不允许写入", "手动模拟");
+      function entryWithHours(row, index, hours) {
+        const entry = asEntry(row, index);
+        for (const day of dayFields) entry.hoursByDay[day] = sheetHours(hours[day], index + 1, day);
+        return entry;
       }
-
-      viewSwitch.addEventListener("click", (event) => {
-        const btn = event.target.closest(".view-btn");
-        if (!btn || !viewSwitch.contains(btn)) return;
-        if (btn.dataset.view === viewMode) return;
-        setView(btn.dataset.view);
-      });
-
-      sysErrorsEl.addEventListener("click", (event) => {
-        const btn = event.target.closest("[data-sys-action]");
-        if (!btn) return;
-        if (btn.dataset.sysAction === "showRows") {
-          setView("rows");
-          return;
-        }
-        if (btn.dataset.sysAction === "dismiss") {
-          state.systemErrors.length = 0;
-          renderSystemErrors();
-          setStatus("已忽略 TIM 报错提示。", "");
-        }
-      });
-
-      preview.addEventListener("change", (event) => {
-        if (viewMode !== "rows") return;
-        const control = event.target.closest("[data-row-field]");
-        if (!control || !preview.contains(control)) return;
-        const field = control.dataset.rowField;
-        if (!["type", "timeType", "engCode", "activity"].includes(field)) return;
-        const row = pageRows()[Number(control.dataset.rowIndex)];
-        if (!row) return;
-        const patch = rowEdits.get(row) || {};
-        patch[field] = control.value;
-        if (field === "type" || field === "engCode") delete patch.activity;
-        rowEdits.set(row, patch);
-        renderRowsView();
-      });
-
-      preview.addEventListener("input", (event) => {
-        if (viewMode !== "rows") return;
-        const control = event.target.closest("[data-row-field]");
-        if (!control || !preview.contains(control)) return;
-        const field = control.dataset.rowField;
-        if (field !== "description" && !dayFields.includes(field)) return;
-        const row = pageRows()[Number(control.dataset.rowIndex)];
-        if (!row) return;
-        const patch = rowEdits.get(row) || {};
-        patch[field] = control.value;
-        rowEdits.set(row, patch);
-        refreshRowActions();
-      });
-
-      preview.addEventListener("click", (event) => {
-        if (viewMode !== "rows") return;
-        const btn = event.target.closest("[data-row-action]");
-        if (!btn || !preview.contains(btn)) return;
-        const action = btn.dataset.rowAction;
-        if (action === "delete") {
-          const row = pageRows()[Number(btn.dataset.rowIndex)];
-          if (!row) return;
-          if (rowDeletes.has(row)) rowDeletes.delete(row);
-          else rowDeletes.add(row);
-          renderRowsView();
-          return;
-        }
-        if (action === "discard") {
-          rowEdits.clear();
-          rowDeletes.clear();
-          renderRowsView();
-          setStatus("已放弃面板里的未应用修改。", "");
-          return;
-        }
-        if (action === "apply") {
+      function carryEntries(strict = false) {
+        const chosen = [];
+        carry.problem = "";
+        carry.entries.forEach((entry, i) => {
+          if (!carry.selected.has(i)) return;
+          if (carry.includeHours) { chosen.push(entry); return; }
           try {
-            const result = applyRowEdits();
-            if (!result.changed && !result.deleted) {
-              setStatus("没有实际改动。", "warn");
-              return;
-            }
-            const zeroRows = pageRows().filter((row) => !isBlankRow(row) && dayFields.every((day) => !parseNumber(row[day]))).length;
-            setStatus(`已把 ${result.rows} 行修改${result.deleted ? `、删除 ${result.deleted} 行` : ""}应用到页面（未保存）。${zeroRows ? `注意：还有 ${zeroRows} 行是 0 小时，保存会被 TIM 拒绝。` : ""}`, zeroRows ? "warn" : "ok");
-            renderRowsView();
-          } catch (err) {
-            setStatus(err && err.message ? err.message : String(err), "error");
+            chosen.push(entryWithHours(entry, i, carry.hours[i]));
+          } catch (error) {
+            if (strict) throw error;
+            carry.problem = error.message;
           }
+        });
+        return chosen;
+      }
+      function carryHtml() {
+        const choices = carry.entries.map((entry, i) => {
+          const included = carry.selected.has(i);
+          return `<div class="copy-line"><label class="line">
+            <input type="checkbox" data-copy-index="${i}" ${included ? "checked" : ""}>
+            <span><b>${esc(entry.description || entry.engCode)}</b>
+            <small>${esc(meta(entry))}</small>${entry.timeType !== "01" ? '<small class="warn">加班或其他工时，请核对本周审批</small>' : ""}</span>
+            <strong>${totalOfRows([entry])} h</strong></label>
+            ${included && !carry.includeHours ? dayInputs(carry.hours[i], i, "copy") : ""}</div>`;
+        }).join("");
+        return `<div class="bar"><strong>选择上周工时</strong><label class="line"><input type="checkbox" data-copy-hours ${carry.includeHours ? "checked" : ""}>带入上周小时</label></div>${choices}`;
+      }
+
+      async function beginCarry() {
+        const snapshot = capturePage();
+        const { entries, upId } = await lastWeekEntries(snapshot);
+        if (!active || snapshot.vm.$data.upTimesheetId !== upId) throw new Error("上周数据已变化，请重新读取。");
+        clearInput();
+        carry = {
+          key: snapshot.key, entries, includeHours: true, hours: entries.map(() => ({})),
+          selected: new Set(entries.flatMap((row, i) => row.timeType === "01" ? [i] : [])),
+        };
+      }
+
+      function editedRows() {
+        const table = current.table.filter((row) => !rowDeletes.has(row));
+        return table.map((row) => rowEdits.has(row) ? { ...row, ...rowEdits.get(row) } : row);
+      }
+      function editedEntries() {
+        if (editBaseline) assertSamePage(editBaseline);
+        const edits = [];
+        current.table.forEach((row, index) => {
+          if (rowDeletes.has(row) || !rowEdits.has(row)) return;
+          const target = { ...row, ...rowEdits.get(row) };
+          const problem = optionProblem(target);
+          if (problem) throw new Error(problem);
+          const entry = entryWithHours(target, index, target);
+          if (!totalOfRows([entry])) throw new Error(`第 ${index + 1} 行工时为 0，请填上工时或选择删除此行。`);
+          edits.push({ row, entry });
+        });
+        return edits;
+      }
+
+      function renderRowsView() {
+        if (!current) return;
+        const rows = current.table.map((row, index) => ({ row, index })).filter(({ row }) => !isBlankRow(row));
+        const tokens = systemErrorTokens();
+        const items = rows.map(({ row, index }) => {
+          const deleted = rowDeletes.has(row);
+          const hit = rowHitTokens(row, tokens);
+          const target = { ...row, ...rowEdits.get(row) };
+          const message = deleted ? "待删除" : hit ? "请核对 TIM 报错" : rowEdits.has(row) ? "已修改，未应用" : "";
+          return `<div class="ts-row ${hit ? "row-error" : ""} ${deleted ? "row-deleted" : ""}">
+            <div class="ts-row-head"><strong>${esc(row.engCode)}</strong>
+              <span class="ts-row-total">${nHours(rowTotalHours(row))} h</span><span class="ts-row-state">${message}</span>
+              <button type="button" data-row-action="delete" data-row-index="${index}">${deleted ? "撤销删除" : "删除此行"}</button>
+            </div>${deleted ? "" : editor(target, index, "row") + dayInputs(target, index, "row")}
+          </div>`;
+        }).join("");
+        const projected = editedRows();
+        const after = totalOfRows(projected);
+        preview.innerHTML = totalsHtml(current.total, after, dirty() ? "预计本周合计" : "本周合计") +
+          (items || note("本周暂无工时", "回到填报预览，可粘贴 Excel 或沿用上周。")) + approvals(projected) + extraInfo(projected);
+        renderPoc(projected);
+        ensureRowsDictionaries(rows);
+        if (!dirty()) {
+          if (waiting()) return verificationFooter();
+          return footer("暂无修改", null, verification?.verified ? "已核对" : "本周明细", "修改上方项目或工时后，直接应用到本周表格。");
         }
-      });
+        const discard = ["放弃修改", "discard"];
+        try {
+          const edits = editedEntries();
+          const count = edits.length + rowDeletes.size;
+          const needConfirm = rowDeletes.size && confirmation !== actionKey(current);
+          footer(`${rowDeletes.size && !needConfirm ? "确认" : ""}应用 ${count} 行修改`, "edit", "修改中",
+            rowDeletes.size ? `将删除 ${rowDeletes.size} 行，应用后本周合计 ${after} 小时。` : "仅应用本周修改，不会重复填入 Excel。",
+            rowDeletes.size ? "warn" : "", discard);
+          action.ask = needConfirm;
+        } catch (err) {
+          footer("请先检查修改", null, "待修正", err.message, "error", discard);
+        }
+      }
 
-      installSystemErrorHooks();
+      function changeRow(el) {
+        if (!current || busy) return;
+        const row = current.table[Number(el.dataset.rowIndex)];
+        if (!row) return;
+        if (!dirty()) editBaseline = capturePage();
+        if (el.dataset.rowAction === "delete") {
+          if (!rowDeletes.delete(row)) rowDeletes.add(row);
+        } else {
+          const name = el.dataset.rowField;
+          const patch = { ...rowEdits.get(row) };
+          if (el.value === String(row[name] ?? "")) delete patch[name];
+          else patch[name] = el.value;
+          if (Object.keys(patch).length) rowEdits.set(row, patch);
+          else rowEdits.delete(row);
+        }
+        if (!dirty()) editBaseline = null;
+        bump();
+        redrawKeepingFocus();
+      }
+      async function saveEdits() {
+        const snapshot = editBaseline;
+        const edits = editedEntries();
+        const result = edits.length ? await validateAndBuild(edits.map((it) => it.entry), setStatus) : { rows: [] };
+        if (!active || snapshot !== editBaseline) throw new Error("修改已变化，请重新预览。");
+        const replacements = new Map();
+        edits.forEach(({ row }, index) => {
+          const next = result.rows[index];
+          // Keep the original TIM row id and untouched approval fields on a simple
+          // text/hour edit. A different project or time type needs fresh metadata.
+          const same = JSON.stringify(rowFields(row)) === JSON.stringify(rowFields(next));
+          const patch = same ? Object.fromEntries(["description", ...dayFields].map((key) => [key, next[key]])) : next;
+          replacements.set(row, recalcRow({ ...row, ...patch }));
+        });
+        const draft = snapshot.rows.filter((row) => !rowDeletes.has(row)).map((row) => replacements.get(row) || row);
+        commitTable(snapshot, draft, { keepBlank: !!rowDeletes.size });
+        clearEdits();
+      }
 
-      const menuOutsideHandler = (event) => {
-        if (moreMenu.hidden) return;
-        if (moreMenu.contains(event.target) || moreBtn.contains(event.target)) return;
-        moreMenu.hidden = true;
-      };
-      moreBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        moreMenu.hidden = !moreMenu.hidden;
-      });
-      moreMenu.addEventListener("click", (event) => {
-        const item = event.target.closest("[data-menu-action]");
-        if (!item) return;
-        moreMenu.hidden = true;
-        const target = toolsBar.querySelector(`button[data-action="${item.dataset.menuAction}"]`);
-        if (target) {
-          target.click();
+
+      function note(title, text = "", kind = "") {
+        return `<div class="note ${kind}"><strong>${esc(title)}</strong>${esc(text)}</div>`;
+      }
+      function details(key, title, html, sub = "") {
+        return `<details data-detail="${key}" ${openDetails.has(key) ? "open" : ""}><summary>${esc(title)}${sub ? `<span>${esc(sub)}</span>` : ""}</summary>${html}</details>`;
+      }
+      function totalsHtml(before, after, title = "预计本周合计") {
+        const delta = round1(after - before);
+        const text = delta ? `本次${delta < 0 ? "减少" : "增加"} ${nHours(Math.abs(delta))} h` : "本周总数不变";
+        return `<div class="totals">
+          <div><div class="muted">${esc(title)}</div><span class="value">${nHours(after)}</span><span class="unit">小时</span></div>
+          <div class="impact"><div class="muted">修改前 ${nHours(before)} h</div><strong>${text}</strong></div></div>`;
+      }
+      function gridHtml(rows, end, before = []) {
+        const shown = rows.filter((row) => !isBlankRow(row));
+        if (!shown.length) return note("本周暂无工时", "在 Excel 中复制工时，或从上周选择要沿用的项目。");
+        const dates = weekDays(end);
+        const header = dates.map((date, i) => `<th scope="col">${dayNames[i]}<small>${date.getDate()}</small></th>`).join("");
+        const totals = dayFields.map(() => 0);
+        const body = shown.map((row) => {
+          const old = before.find((r) => r.$index != null && r.$index === row.$index);
+          const cells = dailyValues(row).map((v, i) => {
+            totals[i] += v;
+            const from = old ? parseNumber(old[dayFields[i]]) : v;
+            const style = from !== v ? (from > v ? "less" : "changed") : !v ? "blank" : "";
+            const tip = from !== v ? `${from} → ${v} 小时` : `${v} 小时`;
+            return `<td class="${style}" title="${dayNames[i]} ${tip}">${v || "–"}</td>`;
+          }).join("");
+          const name = row.description || row.engName || row.activity || "未填描述";
+          return `<tr><th scope="row" title="${esc(name)}"><strong>${esc(name)}</strong><code>${esc(row.engCode)}${row.timeType !== "01" ? " · " + esc(row.timeType) : ""}</code></th>${cells}<td>${totalOfRows([row])}</td></tr>`;
+        }).join("");
+        return `<table class="sheet" aria-label="${esc(dateRange(end))} 每日工时"><thead><tr><th scope="col">项目</th>${header}<th scope="col">合计</th></tr></thead>
+          <tbody>${body}</tbody><tfoot><tr><th scope="row">每日合计</th>${totals.map((v) => `<td>${round1(v) || "–"}</td>`).join("")}<td>${totalOfRows(shown)}</td></tr></tfoot></table>`;
+      }
+      function meta(row) {
+        return [row.type, row.engCode, row.activity, `工时类型 ${row.timeType}`, [row.loc1, row.loc2].filter(Boolean).join(" / ")].filter(Boolean).join(" · ");
+      }
+      function dayText(row) {
+        return dailyValues(row).map((v, i) => v ? `${dayNames[i]} ${v} h` : "").filter(Boolean).join("，") || "无工时";
+      }
+      function extraInfo(rows) {
+        const list = rows.filter((row) => !isBlankRow(row));
+        if (!list.length) return "";
+        const byType = ["C", "P", "N"].map((type) => `${type} ${totalOfRows(list.filter((r) => r.type === type))} h`);
+        const weekend = round1(list.reduce((sum, row) => sum + dailyValues(row)[0] + dailyValues(row)[1], 0));
+        const body = `<div class="muted">工作日 ${nHours(totalOfRows(list) - weekend)} h · 周末 ${weekend} h　${byType.join(" · ")}</div>` +
+          list.map((row, i) => `<div class="detail"><strong>${i + 1}. ${esc(row.description || "未填描述")}</strong>
+            <div>${esc(meta(row))}</div><small>${esc(row.engName || "")} ${esc(row.activityDescription || "")}</small></div>`).join("");
+        return details("fields", "查看项目、活动与地点", body, `${list.length} 行`);
+      }
+      function approvals(rows) {
+        const others = rows.filter((r) => !isBlankRow(r) && r.timeType && r.timeType !== "01");
+        if (!others.length) return "";
+        const evidence = featureFlag("ts:timesheet:otApprovalEvidence") ? "、审批材料" : "";
+        return note(`加班 / 其他工时 · ${totalOfRows(others)} 小时`,
+          `${others.map((r) => r.engCode + " (" + r.timeType + ")").join("、")}。请在 TIM 核对本周审批人、说明${evidence}。助手不会代填。`, "warn");
+      }
+      function renderPoc(rows) {
+        const result = checkTimesheetDescriptions(rows.filter((r) => !isBlankRow(r)).map((row, i) => ({ ...row, $index: i })));
+        if (!result.total) { poc.innerHTML = ""; return; }
+        const stats = [result.invalid && `${result.invalid} 条需修改`, result.notes && `${result.notes} 条需复核`, result.unknown && `${result.unknown} 条未分类`].filter(Boolean);
+        const list = result.issues.map((issue) => `<div class="poc-issue"><strong>第 ${issue.row} 行 · ${esc(statusText[issue.status])}</strong>
+          <div>${esc(reasonText[issue.reason] || issue.reason)}</div><small>${esc(issue.description)}</small></div>`).join("");
+        poc.innerHTML = details("desc", "描述检查", `<div class="muted">试用功能，仅检查描述文字，不校验 SG 单号，不阻止填写。</div>${list}`,
+          result.missingDescription ? "缺少描述列" : stats.join(" · ") || `${result.valid} 条通过`);
+      }
+
+      function footer(label, kind, badge, hint, tone = "", extra = null) {
+        statusBadge.textContent = badge;
+        statusBadge.className = "status-badge " + tone;
+        fillButton.textContent = busy ? "正在处理…" : checking && kind === "verify" ? "正在核对…" : label;
+        fillButton.disabled = !kind || busy || (checking && kind === "verify");
+        alternate.hidden = !extra;
+        alternate.disabled = busy;
+        if (extra) { alternate.textContent = extra[0]; alternate.dataset.action = extra[1]; }
+        else delete alternate.dataset.action;
+        $('.tools [data-action="undo"]').hidden = extra?.[1] === "undo";
+        setStatus(hint, tone);
+        action = kind && current ? { kind, key: actionKey(current) } : null;
+        $(".reopen span").textContent = waiting() ? "待在 TIM 保存" : "工时助手";
+      }
+
+      function duplicatesHtml(entries, duplicates) {
+        if (!duplicates.length) return "";
+        const potential = totalOfRows([...current.table, ...entries]);
+        const all = duplicates.every((hit) => hit.exact);
+        const title = `${duplicates.length} 行${all ? "重复" : "可能重复"} · 全部追加将从 ${current.total} 变为 ${potential} 小时`;
+        return note(title, "默认跳过重复行。确实需要另加时，勾选对应行后再确认。", "warn") +
+          duplicates.map(({ index, row, exact }) => `<label class="line">
+            <input type="checkbox" data-duplicate="${index}" ${duplicateChoices.has(index) ? "checked" : ""}>
+            <span>${esc(row.engCode)} · ${esc(row.description)}<small>${exact ? "完全相同" : "同一项目、活动与日期"} · ${esc(dayText(row))}</small></span>
+            <strong>再加 ${totalOfRows([row])} h</strong></label>`).join("");
+      }
+      function fieldMessage(entries, hasOverlap) {
+        const count = fields?.inspected || entries.length;
+        const result = fields?.skipped || (fields?.issues?.length ? "请查看上方字段提示" : `${count} 行已通过字段核对`);
+        const notes = [];
+        if (!hasOverlap) notes.push("未发现与本周重复的工时。");
+        if (fixes.length) notes.push(`已修正 ${fixes.length} 处，${fixes.slice(0,3).map((f) => `${f.field}「${f.from || "空"} → ${f.to}」`).join("、")}。`);
+        return note(result, notes.join(""), fields?.skipped || fixes.length ? "warn" : "");
+      }
+      function renderAppend() {
+        const entries = carry ? carryEntries() : plan.entries;
+        const { additions, duplicates } = appendSelection(current.table, entries, duplicateChoices);
+        const projected = [...current.table, ...additions];
+        const after = totalOfRows(projected);
+        const added = totalOfRows(additions);
+        const before = current.total;
+        const key = actionKey(current);
+        const blank = additions.some((row) => !totalOfRows([row]));
+        const intentional = duplicates.some(({ index }) => duplicateChoices.has(index));
+        const lines = carry ? carryHtml() : "";
+        const helper = carry ? "" : fieldMessage(entries, duplicates.length);
+        preview.innerHTML = `<div class="summary-block">${totalsHtml(before, after)}</div>${lines}
+          ${duplicatesHtml(entries, duplicates)}${gridHtml(projected, current.end)}${helper}${approvals(projected)}${extraInfo(projected)}`;
+        renderPoc(projected);
+        const back = carry ? ["取消沿用", "clear"] : null;
+        if (carry?.problem) return footer("请检查工时", null, "待修正", carry.problem, "error", back);
+        if (!entries.length) return footer("先勾选项目", null, "沿用上周", "只复制你选中的行，审批信息不沿用。", "", back);
+        if (blank) return footer("请补齐工时", null, "待补齐", carry ? "请为已选行填写每日小时，或取消勾选。" : "有一行没有工时，请补齐后再粘贴。", "warn", back);
+        if (!additions.length) return footer("跳过重复行", "skip", "检查重复", `本周已有 ${before} 小时。默认跳过 ${duplicates.length} 行，不会重复追加。`, "warn", back);
+        const label = carry ? `沿用 ${additions.length} 行` : "填入本周";
+        const confirm = intentional && confirmation === key;
+        footer(`${confirm ? "确认追加" : label} · ${added} 小时`, "append", intentional ? "检查重复" : "待填入",
+          intentional ? `含重复记录，继续将从 ${before} 变为 ${after} 小时。${confirm ? "再次点击确认追加。" : ""}` :
+          `本次增加 ${additions.length} 行${duplicates.length ? "，跳过 " + duplicates.length + " 行重复记录" : ""}，保留已有工时。`,
+          intentional ? "warn" : "", back);
+        action.entries = additions;
+        action.ask = intentional && !confirm;
+      }
+
+
+      function changesHtml(diff) {
+        const changes = diff.changes.map((entry) => `${entry.engCode} / ${entry.activity} · ${dayLabel(entry.day)}　${entry.from} → ${entry.to} h`);
+        const desc = diff.descChanges.map((entry) => `${entry.engCode} / ${entry.activity} · 描述「${entry.from}」→「${entry.to}」`);
+        const added = diff.newEntries.map((row) => `新增 ${meta(row)} · ${dayText(row)}`);
+        const cleared = diff.clearedRows.map((row) => `移除已清零的 ${meta(row)}`);
+        const missing = diff.misses.map((row) => `未找到转出行，跳过 ${meta(row)}`);
+        const lines = [...changes, ...desc, ...added, ...cleared, ...missing];
+        if (!lines.length) return "";
+        return `<div class="note"><strong>本次变动</strong>${lines.map((t) => `<div>${esc(t)}</div>`).join("")}</div>`;
+      }
+
+      function conflictHtml(diff) {
+        return diff.conflicts.map((entry, i) => {
+          const { item, index, candidates, role, allowNew } = entry;
+          const who = entry.confirmDebit ? "仍需扣减的原行" : role === "target" ? "转入行" : role === "source" ? "转出行" : "对应行";
+          const options = candidates.map(({ row, index: rowIndex }, j) => {
+            return `<label class="line"><input type="radio" name="cp-choice-${i}" data-conflict="${i}" value="${j}">
+             <span>第 ${rowIndex + 1} 行 · ${esc(row.description || "未填描述")}<small>${esc(meta(row))} · ${esc(dayText(row))}</small></span>
+             <strong>${totalOfRows([row])} h</strong></label>`;
+          }).join("");
+          return `<fieldset class="conflict"><legend>第 ${index + 1} 项 · 选择${who}</legend>
+            <strong>${esc(targetOf(item).engCode)} · ${esc(targetOf(item).description)} · ${esc(dayText(item))}</strong>
+            ${entry.expired ? '<div class="warn">原先选择的行已变化，请重新选择。</div>' : ""}
+            ${options}
+            ${allowNew ? `<label class="line"><input type="radio" name="cp-choice-${i}" data-conflict="${i}" value="new">单独新增一行</label>` : ""}
+            <label class="line"><input type="radio" name="cp-choice-${i}" data-conflict="${i}" value="skip">跳过此项</label></fieldset>`;
+        }).join("");
+      }
+
+      function targetItemsHtml(week) {
+        return itemsOf(week).map((item, index) => {
+          const desired = targetOf(item);
+          const expanded = expandedTargets.has(index);
+          if (expanded || item.override) loadOptions(desired);
+          const changed = planKey(originalOf(item)) !== planKey(desired);
+          const label = item.match?.skip ? "已跳过" : item.match ? "已选择对应方式" : "";
+          const controls = `<button type="button" data-target-action="edit" data-target-index="${index}" aria-expanded="${expanded}">${expanded ? "收起编辑" : "换项目 / 活动"}</button>`;
+          const reset = item.override || item.match ? `<button class="link" type="button" data-target-action="reset" data-target-index="${index}">撤销选择</button>` : "";
+          const source = changed ? `<div class="muted">原行 · ${esc(meta(originalOf(item)))} · ${esc(originalOf(item).description)}</div>` : "";
+          return `<div class="target-item"><div class="bar"><strong>${index + 1}. ${esc(desired.description || desired.engCode)}</strong>${controls}</div>
+            ${source}<div>${esc(meta(desired))}</div><div class="teal">${esc(dayText(item))}</div>
+            ${label ? `<strong class="warn">${label}</strong>` : ""}${reset}${expanded ? editor(desired, index, "target") : ""}</div>`;
+        }).join("");
+      }
+      function renderTarget(week) {
+        const wrong = week.weekEnd !== current.end;
+        const items = targetItemsHtml(week);
+        if (wrong) {
+          const canJump = !!sheetId(week.weekEnd);
+          const msg = `所选修订属于 ${dateRange(week.weekEnd)}，请先在 TIM 切换到对应周。`;
+          preview.innerHTML = note("页面与目标周不同", msg, "warn") + items;
+          return footer(canJump ? "切换到对应周" : "请先切换周次", canJump ? "jump" : null, "周次不符", msg, "warn");
+        }
+        const diff = planWeekChanges(week, current.table, current.id);
+        const problem = itemsOf(week).filter((item) => !item.match?.skip && item.override).map((item) => optionProblem(targetOf(item))).find(Boolean);
+        const blocked = diff.blocked || problem;
+        const rows = blocked ? current.table : diff.projected;
+        const top = blocked ? note("本周尚未修改", problem || diff.error, "warn") + conflictHtml(diff) :
+          changesHtml(diff) + (diff.skipped.length ? note(`手动跳过 ${diff.skipped.length} 项`, "跳过的内容不会标为核对通过。", "warn") : "");
+        preview.innerHTML = totalsHtml(current.total, blocked ? current.total : diff.expectedTotal, blocked ? "当前本周合计" : "预计本周合计") +
+          top + (blocked ? "" : gridHtml(rows, current.end, current.table)) + approvals(rows) + items + extraInfo(rows);
+        renderPoc(rows);
+        if (blocked) {
+          footer(problem ? "请重新选择活动或项目" : diff.conflicts.length ? "请先选择对应行" : "请核对修订数据", null, "待处理", problem || diff.error, "warn");
+          action = { kind: "", diff, key: actionKey(current) };
           return;
         }
-        run(item.dataset.menuAction);
-      });
-      document.addEventListener("pointerdown", menuOutsideHandler, true);
+        if (diff.noop) {
+          if (diff.skipped.length) return footer("已跳过所选项", null, "已跳过", "没有其他需要修改的内容。手动跳过的项未核对。", "warn");
+          if (diff.misses.length) return footer("无需扣减", null, "已跳过", "没有找到对应的转出行，保留原表。");
+          const saved = batch?.weeks.get(week.weekEnd)?.status === "matched";
+          return footer("无需重复应用", null, saved ? "与 TIM 一致" : "页面已一致", "当前工时与目标一致。可在下方调整项目、活动或工时类型。");
+        }
+        const confirm = confirmation === diff.signature;
+        const count = diff.changes.length + diff.descChanges.length;
+        const label = confirm ? "确认应用" : "应用本周修订";
+        footer(`${label} · ${diff.expectedTotal} 小时`, "target", confirm ? "待确认" : "待应用",
+          `修改 ${count} 处，新增 ${diff.newEntries.length} 行，移除 ${diff.clearRows} 行。${confirm ? "再次点击确认，随后在 TIM 保存。" : "请核对上方变动。" }`);
+        action.diff = diff;
+        action.ask = !confirm;
+      }
 
-      const historyBox = document.createElement("div");
-      historyBox.className = "eng-batch history-box";
-      historyBox.innerHTML = `
-        <div class="eng-batch-head"><strong>批量修改工时</strong><span>改描述规则 + 历史周排队：一键逐周填入，你在 TIM 保存后自动去下一周</span></div>
-        <div class="autorun-bar">
-          <button class="wizard-primary" type="button" data-autorun="start">一键开始处理</button>
-        </div>
-        <div class="autorun-note" data-role="autorunNote">一键逐周跳转并自动填入修改；你在 TIM 点「保存」后会自动去下一周。只改页面，不保存、不提交。</div>
-        <div class="queue" data-role="queue"></div>
-        <div class="history-pick">
-          <select data-role="weekPick" aria-label="选择历史周"><option value="">周列表读取中…</option></select>
-          <button class="secondary-btn" type="button" data-action="histJump">跳到这一周</button>
-        </div>
-        <div class="eng-batch-actions">
-          <button class="secondary-btn" type="button" data-action="histHome">回到本周</button>
-        </div>
-        <div class="history-week" data-role="historyWeek">当前页：读取中…</div>
-        <div class="history-tip">核对只读 TIM，不会改任何东西；应用只改浏览器里的表格，从不保存、不提交。已处理（Processed）的周如果 TIM 不允许保存，需要先在 TIM 撤销/重开这一周再改。</div>
-        <div class="eng-batch-status" data-role="historyState"></div>`;
-      engBatchBox.after(historyBox);
-      const historyWeekEl = historyBox.querySelector('[data-role="historyWeek"]');
-      const historyStateEl = historyBox.querySelector('[data-role="historyState"]');
-      const weekPickEl = historyBox.querySelector('[data-role="weekPick"]');
-      let historyTimer = null;
-      let weekPickSig = "";
+      function chooseTarget(el) {
+        const week = selectedWeek();
+        if (!week || busy) return;
+        if (el.dataset.conflict != null) {
+          if (action?.key !== actionKey(getPage() || {})) return render();
+          const conflict = action?.diff?.conflicts[Number(el.dataset.conflict)];
+          if (!conflict) return;
+          const { item, role, candidates } = conflict;
+          item.match = el.value === "skip" ? { skip: true } :
+            { ...item.match, [role]: el.value === "new" ? "new" : candidates[Number(el.value)].key };
+        } else {
+          const index = Number(el.dataset.targetIndex);
+          const item = itemsOf(week)[index];
+          if (el.dataset.targetAction === "edit") {
+            if (!expandedTargets.delete(index)) expandedTargets.add(index);
+            render();
+            return;
+          }
+          if (el.dataset.targetAction === "reset") delete item.override;
+          else {
+            const name = el.dataset.targetField;
+            item.override = { ...item.override, [name]: el.value };
+            if (String(item[name]) === el.value) delete item.override[name];
+            if (!Object.keys(item.override).length) delete item.override;
+          }
+          delete item.match;
+        }
+        bump();
+        storeOptions();
+        refreshBatch(false, true);
+        redrawKeepingFocus();
+      }
+
       function cleanWeekLabel(text) {
         return String(text || "")
           .replace(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})\s+(\d{4})/, (m, mon, day, year) => `${String(day).padStart(2, "0")} ${mon.slice(0, 3)} ${year}`)
@@ -4486,7 +4035,7 @@ void((() => {
           return list.filter((w) => w && w.id != null).map((w) => ({
             id: String(w.id),
             label: cleanWeekLabel(w.weekEndStr) || String(w.id),
-            weekEnd: weekIsoFromStr(w.weekEndStr),
+            weekEnd: weekIsoFromStr(w.weekEndStr) || isoDate(w.weekEnd || w.weekEndStr),
             processed: /processed/i.test(String(w.weekEndStr || "")),
           }));
         } catch (err) {
@@ -4507,1290 +4056,760 @@ void((() => {
         weekPickEl.innerHTML = weeks.map((w) => `<option value="${escapeHtml(w.id)}">${escapeHtml(w.label)}</option>`).join("");
         if (currentId && weeks.some((w) => w.id === currentId)) weekPickEl.value = currentId;
       }
-      const queueEl = historyBox.querySelector('[data-role="queue"]');
-      const QUEUE_KEY = "bomCopilot.v1.1.queue";
-      const DAY_SHORT = { saturday: "Sat", sunday: "Sun", monday: "Mon", tuesday: "Tue", wednesday: "Wed", thursday: "Thu", friday: "Fri" };
-      const clipText = (text, max = 24) => {
-        const raw = String(text == null ? "" : text);
-        return raw.length > max ? `${raw.slice(0, max)}…` : raw;
-      };
-      let queueState = { sig: "", states: {}, pre: {}, focus: "" };
-      let queueHtmlSig = "";
-      let queueBusy = false;
-      let verifyTimer = null;
-      let verifyWeekEnd = "";
-      let verifyEndsAt = 0;
-      let verifyBusy = false;
-      const AUTORUN_KEY = "bomCopilot.v1.1.autorun";
-      let autorun = { sig: "", active: false, focus: "" };
-      let autorunBusy = false;
-      let autorunJumpAt = 0;
-      let autorunRetry = { at: 0, n: 0 };
-      let autorunTimer = null;
-      function planWeekSig(week) {
-        const desc = week.items.map((item) => `${item.descriptionFrom || ""}\u0001${item.description || ""}`).join("\u0002");
-        return `${week.weekEnd}:${week.total}:${week.items.length}:${desc.length}:${desc}`;
-      }
-      function planQueueSig() {
-        return currentPlan && currentPlan.mode === "target" ? currentPlan.weeks.map(planWeekSig).join(",") : "";
-      }
-      function saveQueueState() {
-        try {
-          if (queueState.sig) sessionStorage.setItem(QUEUE_KEY, JSON.stringify(queueState));
-          else sessionStorage.removeItem(QUEUE_KEY);
-        } catch {}
-      }
-      function ensureQueueState() {
-        const sig = planQueueSig();
-        if (!sig) {
-          if (queueState.sig) {
-            stopWeekVerify();
-            queueState = { sig: "", states: {}, pre: {}, focus: "" };
-            saveQueueState();
-          }
-          return false;
-        }
-        if (queueState.sig === sig) return true;
-        stopWeekVerify();
-        queueState = { sig, states: {}, pre: {}, focus: "" };
-        try {
-          const raw = JSON.parse(sessionStorage.getItem(QUEUE_KEY) || "null");
-          if (raw && raw.sig === sig) queueState = { sig, states: raw.states || {}, pre: raw.pre || {}, focus: String(raw.focus || "") };
-        } catch {}
-        saveQueueState();
-        return true;
-      }
-      function currentFocusWeek() {
-        const weeks = currentPlan.weeks;
-        if (queueState.focus && weeks.some((week) => week.weekEnd === queueState.focus)) return queueState.focus;
-        const todo = weeks.find((week) => queueState.states[week.weekEnd] !== "saved");
-        return (todo || weeks[0]).weekEnd;
-      }
-      function nextTodoWeek(afterWeekEnd) {
-        const weeks = currentPlan.weeks;
-        const index = Math.max(weeks.findIndex((week) => week.weekEnd === afterWeekEnd), 0);
-        for (let i = index + 1; i < weeks.length; i += 1) {
-          if (queueState.states[weeks[i].weekEnd] !== "saved") return weeks[i].weekEnd;
-        }
-        for (let i = 0; i < index; i += 1) {
-          if (queueState.states[weeks[i].weekEnd] !== "saved") return weeks[i].weekEnd;
-        }
-        return "";
-      }
-      function loadAutorun() {
-        try {
-          const raw = JSON.parse(sessionStorage.getItem(AUTORUN_KEY) || "null");
-          if (raw && raw.active) autorun = { sig: String(raw.sig || ""), active: true, focus: String(raw.focus || "") };
-        } catch {}
-      }
-      function saveAutorun() {
-        try {
-          if (autorun.active) sessionStorage.setItem(AUTORUN_KEY, JSON.stringify(autorun));
-          else sessionStorage.removeItem(AUTORUN_KEY);
-        } catch {}
-      }
-      function setTwoCol(on) {
-        const next = Boolean(on) || autorun.active;
-        const was = root.classList.contains("two-col");
-        root.classList.toggle("two-col", next);
-        if (next && historyBox.parentElement !== colB) colB.insertBefore(historyBox, colB.firstChild);
-        else if (!next && historyBox.parentElement !== colA) colA.insertBefore(historyBox, weekBar);
-        if (next && !was) {
-          const rect = clampPanelRect(currentPanelRect());
-          const target = Math.min(Math.max(rect.width, 900), window.innerWidth - 16);
-          if (target > rect.width + 30) {
-            applyPanelRect({
-              left: Math.max(8, Math.min(rect.left, window.innerWidth - target - 8)),
-              top: rect.top,
-              width: target,
-              height: rect.height,
-            });
-            storePanelRect();
-          }
-        }
-      }
-      function renderAutorun() {
-        const btn = historyBox.querySelector("[data-autorun]");
-        if (btn) {
-          const active = autorun.active;
-          btn.textContent = active ? "停止自动处理" : "一键开始处理";
-          btn.dataset.autorun = active ? "stop" : "start";
-          btn.classList.toggle("stopping", active);
-        }
-        const note = historyBox.querySelector('[data-role="autorunNote"]');
-        if (note) {
-          if (autorun.active && currentPlan && currentPlan.weeks) {
-            const total = currentPlan.weeks.length;
-            const done = currentPlan.weeks.filter((week) => queueState.states[week.weekEnd] === "saved").length;
-            note.textContent = `自动处理中：${done}/${total} 周已保存 · 当前 ${weekLabel(autorun.focus)} · 在 TIM 保存后自动继续`;
-            note.className = "autorun-note active";
-          } else {
-            note.textContent = "一键逐周跳转并自动填入修改；你在 TIM 点「保存」后会自动去下一周。只改页面，不保存、不提交。";
-            note.className = "autorun-note";
-          }
-        }
-        setTwoCol(historyBox.classList.contains("open"));
-      }
-      function flashFocusWeek(weekEnd) {
-        try {
-          const week = currentPlan && currentPlan.weeks.find((item) => item.weekEnd === weekEnd);
-          const vm = findTimesheetVm();
-          if (!week || !vm) return;
-          const keys = new Set(week.items.map((item) => `${String(item.engCode || "").trim()}|${String(item.activity || "").trim()}`));
-          const rows = (vm.$data.tableData || []).filter((row) => row && keys.has(`${String(row.engCode || "").trim()}|${String(row.activity || "").trim()}`));
-          flashTimRows(rows);
-        } catch {}
-      }
-      function stopAutorun(message, kind = "") {
-        autorun.active = false;
-        autorun.sig = "";
-        autorun.focus = "";
-        saveAutorun();
-        stopWeekVerify();
-        renderQueue();
-        renderAutorun();
-        setHistoryState(message || "自动处理已停止。", kind);
-        setStatus(message || "自动处理已停止。", kind);
-      }
-      function finishAutorun() {
-        const total = currentPlan ? currentPlan.weeks.length : 0;
-        autorun.active = false;
-        autorun.sig = "";
-        autorun.focus = "";
-        saveAutorun();
-        stopWeekVerify();
-        renderQueue();
-        renderAutorun();
-        setHistoryState(`自动处理完成：${total} 周都已在 TIM 生效 ✓。请在 TIM 里确认总工时并提交。`, "ok");
-        setStatus(`批量修改完成：${total} 周都已保存 ✓`, "ok");
-        showPageToast(`全部 ${total} 周都已保存 ✓ 请在 TIM 里确认并提交`);
-      }
-      function autoAdvance(fromWeek) {
-        if (!autorun.active) return;
-        if (fromWeek && autorun.focus !== fromWeek) return;
-        const next = nextTodoWeek(fromWeek);
-        if (!next) {
-          finishAutorun();
-          return;
-        }
-        autorun.focus = next;
-        autorunJumpAt = Date.now();
-        autorunRetry = { at: Date.now(), n: 0 };
-        if (queueState.sig) queueState.focus = next;
-        saveQueueState();
-        saveAutorun();
-        renderQueue();
-        renderAutorun();
-        const hit = historyWeeks().find((week) => week.weekEnd === next);
-        if (!hit) {
-          stopAutorun(`TIM 周列表里没有 ${weekLabel(next)}，自动处理已停止。`, "warn");
-          return;
-        }
-        setHistoryState(`${weekLabel(fromWeek)} 已保存 ✓，自动前往 ${weekLabel(next)}…`, "ok");
-        setStatus(`${weekLabel(fromWeek)} 已保存 ✓ 正在打开 ${weekLabel(next)}…`, "ok");
-        showPageToast(`${weekLabel(fromWeek)} 已保存 ✓ 正在打开 ${weekLabel(next)}`);
-        setTimeout(() => jumpToWeek(hit.id), 800);
-      }
-      function autorunStep() {
-        if (!autorun.active || autorunBusy) return;
-        if (!currentPlan || currentPlan.mode !== "target" || !currentPlan.weeks || !currentPlan.weeks.length) return;
-        if (!ensureQueueState()) return;
-        const sig = planQueueSig();
-        if (autorun.sig && sig && autorun.sig !== sig) {
-          stopAutorun("宽表数据或描述规则变了，自动处理已停止。重新点「一键开始处理」即可继续。", "warn");
-          return;
-        }
-        if (sig) autorun.sig = sig;
-        if (!hasTimesheetVm()) return;
-        let focus = autorun.focus;
-        if (!currentPlan.weeks.some((week) => week.weekEnd === focus)) focus = currentFocusWeek();
-        autorun.focus = focus;
-        queueState.focus = focus;
-        saveAutorun();
-        const page = pageWeekInfo();
-        const state = queueState.states[focus] || "pending";
-        if (state === "saved") {
-          autoAdvance(focus);
-          return;
-        }
-        if (page.weekEnd !== focus) {
-          const hit = historyWeeks().find((week) => week.weekEnd === focus);
-          if (!hit) {
-            if (!autorunJumpAt) autorunJumpAt = Date.now();
-            if (Date.now() - autorunJumpAt < 20000) {
-              setHistoryState(`自动处理：TIM 周列表还没读出来，稍后继续 ${weekLabel(focus)}…`, "");
-              return;
-            }
-            stopAutorun(`TIM 周列表里没有 ${weekLabel(focus)}，自动处理已停止。`, "warn");
-            return;
-          }
-          if (Date.now() - autorunJumpAt > 5000) {
-            autorunJumpAt = Date.now();
-            autorunRetry = { at: Date.now(), n: 0 };
-            saveAutorun();
-            setHistoryState(`自动处理：正在前往 ${weekLabel(focus)}…`, "");
-            setStatus(`自动处理：正在打开 ${weekLabel(focus)}…`, "");
-            jumpToWeek(hit.id);
-          }
-          return;
-        }
-        if (state === "applied") {
-          startWeekVerify(focus);
-          setHistoryState(`${weekLabel(focus)} 已填入，等你在 TIM 点「保存」；检测到保存后自动去下一周。`, "");
-          return;
-        }
-        autoApplyFocus();
-      }
-      async function autoApplyFocus() {
-        if (autorunBusy || !autorun.active) return;
-        const focus = autorun.focus;
-        autorunBusy = true;
-        try {
-          setHistoryState(`自动处理：正在把 ${weekLabel(focus)} 的修改自动填入页面…`, "");
-          setStatus(`自动处理：正在填入 ${weekLabel(focus)}…`, "");
-          await run("fill");
-          if (pendingApplySignature) {
-            setStatus(`自动处理：${weekLabel(focus)} 变动较大，自动确认后填入…`, "");
-            await run("fill");
-          }
-          await sleep(600);
-          const state = queueState.states[focus];
-          if (state === "applied") {
-            autorunRetry = { at: 0, n: 0 };
-            flashFocusWeek(focus);
-            showPageToast(`${weekLabel(focus)} 已自动填入，请在 TIM 里点「保存」`);
-            setHistoryState(`${weekLabel(focus)} 已填入。请在 TIM 点「保存」，我会自动检测并继续下一周。`, "");
-            startWeekVerify(focus);
-            return;
-          }
-          if (state === "saved") {
-            autoAdvance(focus);
-            return;
-          }
-          if (Date.now() - autorunRetry.at < 45000 && autorunRetry.n < 6) {
-            autorunRetry.n += 1;
-            setHistoryState(`自动处理：TIM 页面还在加载 ${weekLabel(focus)}，稍后自动重试…`, "");
-            setStatus(`自动处理：TIM 表格还没加载完，${weekLabel(focus)} 稍后自动重试…`, "");
-            return;
-          }
-          const ok = await verifyWeek(focus, {});
-          if (!ok) {
-            stopAutorun(`自动填入没有生效（${weekLabel(focus)}）。请查看面板提示，处理好后重新点「一键开始处理」。`, "warn");
-            return;
-          }
-          autoAdvance(focus);
-        } finally {
-          autorunBusy = false;
-        }
-      }
-      function startAutorun() {
-        const st = String(textarea.value || "").trim();
-        if (!currentPlan && st) updatePlanFromText(st);
-        if (!currentPlan || currentPlan.mode !== "target" || !currentPlan.weeks || !currentPlan.weeks.length) {
-          setHistoryState("先粘贴修订宽表（至少含 EngCode、TransactionDate、ChargeHours），再点「一键开始处理」。", "warn");
-          return;
-        }
-        if (!hasTimesheetVm()) {
-          setHistoryState("TIM 表格还没加载完，等页面里出现工时表后再试。", "warn");
-          return;
-        }
-        if (!ensureQueueState()) return;
-        autorun.active = true;
-        autorunRetry = { at: Date.now(), n: 0 };
-        autorun.sig = planQueueSig();
-        autorun.focus = currentFocusWeek();
-        queueState.focus = autorun.focus;
-        saveQueueState();
-        saveAutorun();
-        historyBox.classList.add("open");
-        ensureHistoryTimer();
-        ensureAutorunTimer();
-        refreshHistoryWeek();
-        renderAutorun();
-        setHistoryState(`自动处理开始：共 ${currentPlan.weeks.length} 周，先处理 ${weekLabel(autorun.focus)}。`, "");
-        autorunStep();
-      }
-      function ensureAutorunTimer() {
-        if (autorunTimer) return;
-        autorunTimer = setInterval(() => {
-          if (!autorun.active) {
-            clearInterval(autorunTimer);
-            autorunTimer = null;
-            return;
-          }
-          if (historyBox.classList.contains("open")) refreshHistoryWeek();
-          autorunStep();
-        }, 2500);
-      }
-      function stopWeekVerify() {
-        if (verifyTimer) {
-          clearInterval(verifyTimer);
-          verifyTimer = null;
-        }
-        verifyWeekEnd = "";
-        verifyEndsAt = 0;
-      }
-      function startWeekVerify(weekEnd) {
-        if (!weekEnd || !currentPlan || currentPlan.mode !== "target") return;
-        if (!ensureQueueState()) return;
-        if (queueState.states[weekEnd] === "saved") return;
-        if (verifyTimer && verifyWeekEnd === weekEnd) return;
-        stopWeekVerify();
-        verifyWeekEnd = weekEnd;
-        verifyEndsAt = Date.now() + 5 * 60 * 1000;
-        verifyWeek(weekEnd, { silent: true });
-        verifyTimer = setInterval(() => {
-          if (!findTimesheetVm()) {
-            stopWeekVerify();
-            return;
-          }
-          if (Date.now() > verifyEndsAt) {
-            stopWeekVerify();
-            if (historyBox.classList.contains("open")) {
-              setHistoryState(`${weekLabel(weekEnd)} 还没读到保存后的数据。在 TIM 点「保存」后回到这一周点「立即核对」，或手动标记已保存。`, "warn");
-            }
-            return;
-          }
-          verifyWeek(weekEnd, { silent: true });
-        }, 6000);
-      }
-      async function verifyWeek(weekEnd, options = {}) {
-        if (verifyBusy) return false;
-        if (!ensureQueueState()) return false;
-        if (queueState.states[weekEnd] === "saved") {
-          stopWeekVerify();
-          return true;
-        }
-        const week = currentPlan.weeks.find((item) => item.weekEnd === weekEnd);
-        const hit = historyWeeks().find((item) => item.weekEnd === weekEnd);
-        if (!week || !hit) return false;
-        verifyBusy = true;
-        if (options.manual) setHistoryState(`正在读回 ${weekLabel(weekEnd)} 的 TIM 数据核对…`, "");
-        try {
-          const rows = await fetchWeekRows(hit.id);
-          const diff = await previewOrApplyPlan(currentPlan, week, { preflight: true, table: rows });
-          const changeCount = Array.isArray(diff.changes) ? diff.changes.length : 0;
-          const descCount = Array.isArray(diff.descChanges) ? diff.descChanges.length : 0;
-          const conflictCount = Array.isArray(diff.descConflicts) ? diff.descConflicts.length : 0;
-          const addedCount = Array.isArray(diff.newEntries) ? diff.newEntries.length : 0;
-          const ambiguousCount = Array.isArray(diff.ambiguous) ? diff.ambiguous.length : 0;
-          const shortCount = Array.isArray(diff.shortfalls) ? diff.shortfalls.length : 0;
-          const consistent = !changeCount && !descCount && !addedCount && !ambiguousCount && !shortCount && !conflictCount && !diff.clearRows;
-          if (consistent) {
-            queueState.states[weekEnd] = "saved";
-            saveQueueState();
-            stopWeekVerify();
-            renderQueue();
-            setHistoryState(`${weekLabel(weekEnd)} 已在 TIM 生效 ✓`, "ok");
-            if (autorun.active && autorun.focus === weekEnd) autoAdvance(weekEnd);
-            return true;
-          }
-          if (options.manual) {
-            const parts = [];
-            if (changeCount) parts.push(`${changeCount} 处还没生效`);
-            if (descCount) parts.push(`${descCount} 行描述还没生效`);
-            if (addedCount) parts.push(`${addedCount} 行还没新增`);
-            if (conflictCount) parts.push(`${conflictCount} 项描述有多个候选`);
-            if (diff.clearRows) parts.push(`${diff.clearRows} 行还没清除`);
-            setHistoryState(`TIM 里还没生效：${parts.join("、") || "仍有差异"}。在 TIM 点「保存」后再核对。`, "warn");
-          }
-        } catch (err) {
-          if (options.manual) setHistoryState(`核对失败：${(err && err.message) || err}`, "warn");
-        } finally {
-          verifyBusy = false;
-        }
-        return false;
-      }
-      function markQueueApplied(weekEnd) {
-        if (!weekEnd || !ensureQueueState()) return;
-        if (queueState.states[weekEnd] === "saved") {
-          stopWeekVerify();
-          return;
-        }
-        queueState.states[weekEnd] = "applied";
-        queueState.focus = weekEnd;
-        saveQueueState();
-        if (historyBox.classList.contains("open")) {
-          renderQueue();
-          setHistoryState(`${weekLabel(weekEnd)} 已填入表格（未保存）。去 TIM 点「保存」，我会自动读回核对。`, "");
-        }
-        startWeekVerify(weekEnd);
-      }
-      function wizardHint(state, isPage, hit, weekEnd) {
-        if (!hit) return "TIM 周列表里没有这一周，既不能跳转，也不能自动核对。";
-        if (state === "saved") {
-          const next = nextTodoWeek(weekEnd);
-          return next ? "已读回 TIM 确认生效。接下来处理下一周。" : "所有周都已在 TIM 生效。总工时和提交请在 TIM 里自行确认。";
-        }
-        if (state === "applied") {
-          return isPage
-            ? "已填入浏览器表格，但还没保存。现在去 TIM 点「保存」，我会每 6 秒读回核对，生效后自动打勾。"
-            : "这一周已经填过、还没保存。跳回去后在 TIM 点「保存」，再点「立即核对」。";
-        }
-        return isPage
-          ? "点「应用这一周」只改浏览器里的表格，不会保存。填完请在 TIM 点「保存」。"
-          : "点上面的按钮跳到这一周，粘贴的修订宽表会保留，然后点「应用这一周」。";
-      }
-      function renderQueue() {
-        renderAutorun();
-        if (!ensureQueueState()) {
-          if (queueHtmlSig !== "empty") {
-            queueEl.innerHTML = '<div class="queue-empty">粘贴修订宽表后，这里会按周列出核对结果，并带你逐周应用、保存、核对。</div>';
-            queueHtmlSig = "empty";
-          }
-          return;
-        }
-        const page = pageWeekInfo();
-        const weeks = historyWeeks();
-        const total = currentPlan.weeks.length;
-        const done = currentPlan.weeks.filter((week) => queueState.states[week.weekEnd] === "saved").length;
-        const focusWeekEnd = currentFocusWeek();
-        const focusIndex = Math.max(currentPlan.weeks.findIndex((week) => week.weekEnd === focusWeekEnd), 0);
-        const focusWeek = currentPlan.weeks[focusIndex];
-        const focusHit = weeks.find((w) => w.weekEnd === focusWeek.weekEnd);
-        const focusPre = queueState.pre[focusWeek.weekEnd];
-        const focusState = queueState.states[focusWeek.weekEnd] || "pending";
-        const isPage = page.weekEnd === focusWeek.weekEnd;
-        const preText = focusPre ? focusPre.text : "核对中…";
-        const preKind = focusPre ? focusPre.kind : "none";
-        const chips = [
-          focusHit && focusHit.processed ? '<span class="wizard-chip processed">Processed</span>' : "",
-          focusState === "saved" ? '<span class="wizard-chip saved">已生效</span>' : focusState === "applied" ? '<span class="wizard-chip applied">待保存</span>' : "",
-        ].join("");
-        const detail = focusPre && Array.isArray(focusPre.detail) ? focusPre.detail : [];
-        const detailLines = detail.map((item) => {
-          if (item.kind === "desc") {
-            const from = item.from == null || item.from === "" ? "空" : clipText(item.from);
-            const to = item.to == null || item.to === "" ? "空" : clipText(item.to);
-            return `<div class="wizard-line"><code>${escapeHtml(item.eng || "")}</code><span>${escapeHtml(item.act || "")}</span><b title="${escapeHtml(String(item.from == null ? "" : item.from) + " → " + String(item.to == null ? "" : item.to))}">描述 ${escapeHtml(from)} → ${escapeHtml(to)}</b></div>`;
-          }
-          const day = DAY_SHORT[item.day] || item.day;
-          const from = Number(item.from || 0).toFixed(1);
-          const to = Number(item.to || 0).toFixed(1);
-          return `<div class="wizard-line"><code>${escapeHtml(item.eng || "")}</code><span>${escapeHtml(item.act || "")}</span><b>${escapeHtml(day)} ${from} → ${to}h</b></div>`;
-        });
-        const restCount = focusPre && focusPre.changeCount > detail.length ? focusPre.changeCount - detail.length : 0;
-        if (restCount) detailLines.push(`<div class="wizard-line extra">…还有 ${restCount} 处修改</div>`);
-        if (focusPre && focusPre.conflicts) detailLines.push(`<div class="wizard-line extra">${focusPre.conflicts} 项描述有多个候选（应用时跳过）</div>`);
-        if (focusPre && focusPre.added) detailLines.push(`<div class="wizard-line extra">新增 ${focusPre.added} 行 · +${Number(focusPre.addedHours || 0).toFixed(1)}h</div>`);
-        if (focusPre && focusPre.cleared) detailLines.push(`<div class="wizard-line extra">清 ${focusPre.cleared} 行（扣到 0）</div>`);
-        const diffHtml = detailLines.length ? `<div class="wizard-diff">${detailLines.join("")}</div>` : "";
-        let primary = "";
-        let mark = "";
-        if (focusState === "saved") {
-          const next = nextTodoWeek(focusWeek.weekEnd);
-          primary = next
-            ? `<button class="wizard-primary" type="button" data-action="queueNext" data-weekend="${escapeHtml(focusWeek.weekEnd)}">下一周：${escapeHtml(weekLabel(next))}</button>`
-            : `<button class="wizard-primary" type="button" disabled>${total} 周全部生效 ✓</button>`;
-        } else if (!focusPre) {
-          primary = '<button class="wizard-primary" type="button" disabled>核对中…</button>';
-        } else if (focusState === "applied") {
-          primary = isPage
-            ? `<button class="wizard-primary" type="button" data-action="queueVerify" data-weekend="${escapeHtml(focusWeek.weekEnd)}">立即核对是否已保存</button>`
-            : `<button class="wizard-primary" type="button" data-action="queueGo" data-weekend="${escapeHtml(focusWeek.weekEnd)}"${focusHit ? "" : " disabled"}>去这一周保存</button>`;
-          mark = `<button class="wizard-mark" type="button" data-action="queueSaved" data-weekend="${escapeHtml(focusWeek.weekEnd)}">手动标记已保存</button>`;
-        } else {
-          primary = isPage
-            ? `<button class="wizard-primary" type="button" data-action="queueApply" data-weekend="${escapeHtml(focusWeek.weekEnd)}">应用这一周</button>`
-            : `<button class="wizard-primary" type="button" data-action="queueGo" data-weekend="${escapeHtml(focusWeek.weekEnd)}"${focusHit ? "" : " disabled"}>${focusHit ? "去这一周并处理" : "TIM 里没有这一周"}</button>`;
-        }
-        const listItems = currentPlan.weeks.map((week) => {
-          const hit = weeks.find((w) => w.weekEnd === week.weekEnd);
-          const pre = queueState.pre[week.weekEnd];
-          const state = queueState.states[week.weekEnd] || "pending";
-          const dot = state === "saved" ? "✓" : state === "applied" ? "●" : "○";
-          const stateText = state === "saved" ? "已生效" : state === "applied" ? "待保存" : "待处理";
-          const proc = hit && hit.processed ? ' <span class="queue-tag">Processed</span>' : "";
-          const focusClass = week.weekEnd === focusWeek.weekEnd ? " focus" : "";
-          return `<button class="wizard-item ${state}${focusClass}" type="button" data-action="queueFocus" data-weekend="${escapeHtml(week.weekEnd)}">
-            <span class="wizard-dot">${dot}</span>
-            <span class="wizard-item-main"><b>${escapeHtml(weekLabel(week.weekEnd))}${proc}</b><small>${escapeHtml(pre ? pre.text : "核对中…")}</small></span>
-            <span class="wizard-item-state">${stateText}</span>
-          </button>`;
-        }).join("");
-        const percent = total ? Math.round((done / total) * 100) : 0;
-        const html = `<div class="wizard">
-          <div class="wizard-head"><strong>修订进度</strong><span>${done}/${total} 周已生效</span></div>
-          <div class="wizard-bar"><i style="width:${percent}%"></i></div>
-          <div class="wizard-focus ${focusState}">
-            <div class="wizard-focus-head"><b>第 ${focusIndex + 1}/${total} 周 · ${escapeHtml(weekLabel(focusWeek.weekEnd))}</b>${chips}</div>
-            <div class="wizard-pre ${preKind}">${escapeHtml(preText)}</div>
-            ${diffHtml}
-            <div class="wizard-actions">${primary}${mark}</div>
-            <div class="wizard-hint">${escapeHtml(wizardHint(focusState, isPage, focusHit, focusWeek.weekEnd))}</div>
-          </div>
-          <div class="wizard-list">${listItems}</div>
-        </div>`;
-        if (html !== queueHtmlSig) {
-          queueEl.innerHTML = html;
-          queueHtmlSig = html;
-        }
-      }
-      async function fetchWeekRows(id) {
-        const data = await apiJson("/@gw/admin-api/timesheet/info/item/get-info", {
-          method: "POST",
-          body: {
-            timesheetId: id,
-            gpn: null,
-            weekEnd: null
-          },
-        });
-        const items = Array.isArray(data && data.itemList) ? data.itemList : [];
-        return items.filter((item) => item && (item.engCode || dayFields.some((day) => parseNumber(item[day]))));
-      }
-      async function preflightPlanWeeks() {
-        if (queueBusy) return;
-        if (!ensureQueueState()) return;
-        const todo = currentPlan.weeks.filter((week) => {
-          const pre = queueState.pre[week.weekEnd];
-          return !pre || pre.sig !== planWeekSig(week);
-        });
-        if (!todo.length) return;
-        queueBusy = true;
-        const weeks = historyWeeks();
-        try {
-          for (let index = 0; index < todo.length; index += 1) {
-            const week = todo[index];
-            setHistoryState(`正在核对 ${index + 1}/${todo.length}：${weekLabel(week.weekEnd)}…`, "");
-            const hit = weeks.find((w) => w.weekEnd === week.weekEnd);
-            const sig = planWeekSig(week);
-            if (!hit) {
-              queueState.pre[week.weekEnd] = { sig, kind: "warn", text: "TIM 周列表里没有这一周" };
-            } else {
-              try {
-                const rows = await fetchWeekRows(hit.id);
-                const diff = await previewOrApplyPlan(currentPlan, week, { preflight: true, table: rows });
-                const changes = Array.isArray(diff.changes) ? diff.changes : [];
-                const descList = Array.isArray(diff.descChanges) ? diff.descChanges : [];
-                const conflictCount = Array.isArray(diff.descConflicts) ? diff.descConflicts.length : 0;
-                const addedList = Array.isArray(diff.newEntries) ? diff.newEntries : [];
-                const missCount = Array.isArray(diff.misses) ? diff.misses.length : 0;
-                const ambiguousCount = Array.isArray(diff.ambiguous) ? diff.ambiguous.length : 0;
-                const parts = [];
-                if (changes.length) parts.push(`改 ${changes.length} 处工时`);
-                if (descList.length) parts.push(`改 ${descList.length} 行描述`);
-                if (addedList.length) parts.push(`新增 ${addedList.length} 行`);
-                if (diff.clearRows) parts.push(`清 ${diff.clearRows} 行`);
-                if (!parts.length) parts.push("与 TIM 一致");
-                if (missCount) parts.push(`${missCount} 项转出已生效`);
-                if (ambiguousCount) parts.push(`${ambiguousCount} 项找到多行`);
-                if (conflictCount) parts.push(`${conflictCount} 项描述有多个候选`);
-                const kind = ambiguousCount || conflictCount ? "warn" : changes.length || descList.length || addedList.length || diff.clearRows ? "diff" : "ok";
-                const detail = [
-                  ...descList.slice(0, 4).map((change) => ({ kind: "desc", eng: change.engCode, act: change.activity, from: change.from, to: change.to })),
-                  ...changes.map((change) => ({ eng: change.engCode, act: change.activity, day: change.day, from: change.from, to: change.to })),
-                ].slice(0, 8);
-                queueState.pre[week.weekEnd] = {
-                  sig,
-                  kind,
-                  text: parts.join(" · "),
-                  detail,
-                  changeCount: changes.length + descList.length,
-                  desc: descList.length,
-                  conflicts: conflictCount,
-                  added: addedList.length,
-                  addedHours: round1(addedList.reduce((sum, entry) => sum + totalHours(entry), 0)),
-                  cleared: diff.clearRows || 0,
-                };
-                if (kind === "ok" && queueState.states[week.weekEnd] !== "saved") {
-                  queueState.states[week.weekEnd] = "saved";
-                  if (verifyWeekEnd === week.weekEnd) stopWeekVerify();
-                }
-              } catch (err) {
-                queueState.pre[week.weekEnd] = { sig, kind: "warn", text: `核对失败：${(err && err.message) || err}` };
-              }
-            }
-            saveQueueState();
-            renderQueue();
-          }
-          const all = currentPlan.weeks.map((week) => queueState.pre[week.weekEnd]).filter(Boolean);
-          const diffTotal = all.filter((pre) => pre.kind === "diff").length;
-          const okTotal = all.filter((pre) => pre.kind === "ok").length;
-          const warnTotal = all.filter((pre) => pre.kind === "warn").length;
-          setHistoryState(`核对完成：${diffTotal} 周需要修改，${okTotal} 周已一致${warnTotal ? `，${warnTotal} 周需注意` : ""}。`, warnTotal ? "warn" : "ok");
-        } finally {
-          queueBusy = false;
-        }
-      }
-      queueEl.addEventListener("click", async (event) => {
-        const btn = event.target.closest("button[data-weekend]");
-        if (!btn || btn.disabled) return;
-        const weekEnd = btn.dataset.weekend;
-        const action = btn.dataset.action;
-        if (action === "queueFocus") {
-          if (!ensureQueueState()) return;
-          if (queueState.focus === weekEnd) return;
-          queueState.focus = weekEnd;
-          saveQueueState();
-          renderQueue();
-          return;
-        }
-        if (action === "queueSaved") {
-          if (!ensureQueueState()) return;
-          queueState.states[weekEnd] = "saved";
-          if (verifyWeekEnd === weekEnd) stopWeekVerify();
-          saveQueueState();
-          renderQueue();
-          setHistoryState(`${weekLabel(weekEnd)} 已标记保存。`, "ok");
-          if (autorun.active && autorun.focus === weekEnd) autoAdvance(weekEnd);
-          return;
-        }
-        if (action === "queueVerify") {
-          await verifyWeek(weekEnd, { manual: true });
-          return;
-        }
-        if (action === "queueApply") {
-          await run("fill");
-          if (pendingApplySignature) setHistoryState("再点一次「应用这一周」确认这次修改。", "warn");
-          return;
-        }
-        if (action === "queueNext") {
-          if (!ensureQueueState()) return;
-          const next = nextTodoWeek(weekEnd);
-          if (!next) {
-            setHistoryState("所有周都已在 TIM 生效 ✓", "ok");
-            return;
-          }
-          queueState.focus = next;
-          saveQueueState();
-          renderQueue();
-          const hit = historyWeeks().find((w) => w.weekEnd === next);
-          if (!hit) {
-            setHistoryState(`TIM 周列表里没有 ${weekLabel(next)}，无法跳转。`, "warn");
-            return;
-          }
-          if (pageWeekInfo().weekEnd === next) {
-            setHistoryState(`已经在这一周（${weekLabel(next)}）。`, "");
-            return;
-          }
-          setHistoryState(`正在跳到 ${weekLabel(next)}…`, "");
-          jumpToWeek(hit.id);
-          return;
-        }
-        if (action === "queueGo") {
-          if (pageWeekInfo().weekEnd === weekEnd) {
-            run("fill");
-            return;
-          }
-          const hit = historyWeeks().find((w) => w.weekEnd === weekEnd);
-          if (!hit) {
-            setHistoryState("TIM 周列表里没有这一周，无法跳转。", "warn");
-            return;
-          }
-          setHistoryState(`正在跳到 ${weekLabel(weekEnd)}…`, "");
-          jumpToWeek(hit.id);
-        }
-      });
-      historyBox.addEventListener("click", (event) => {
-        const btn = event.target.closest("[data-autorun]");
-        if (!btn) return;
-        if (btn.dataset.autorun === "stop") stopAutorun("自动处理已停止。点「一键开始处理」可以继续。", "");
-        else startAutorun();
-      });
-      function setHistoryState(message, kind = "") {
-        historyStateEl.className = `eng-batch-status ${kind}`;
-        historyStateEl.textContent = message;
-      }
-      function jumpToWeek(id) {
-        location.assign(`${location.origin}/timesheet/settimesheet?timesheetId=${id}`);
-      }
-      function refreshHistoryWeek() {
-        try {
-          const page = pageWeekInfo();
-          const vm = findTimesheetVm();
-          const rows = vm.$data.tableData.filter((row) => !isBlankRow(row)).length;
-          historyWeekEl.textContent = `当前页：${page.label} · ${rows} 行数据`;
-          fillWeekPick();
-          const ready = ensureQueueState();
-          renderQueue();
-          if (ready && !queueBusy) preflightPlanWeeks();
-          if (ready) {
-            if (verifyTimer && page.weekEnd !== verifyWeekEnd) stopWeekVerify();
-            const focusWeekEnd = currentFocusWeek();
-            if (!verifyTimer && page.weekEnd === focusWeekEnd && queueState.states[focusWeekEnd] === "applied") startWeekVerify(focusWeekEnd);
-          }
-          return page;
-        } catch (err) {
-          historyWeekEl.textContent = "当前页：未识别到 TIM 工时表";
-          return null;
-        }
-      }
-      function ensureHistoryTimer() {
-        if (historyTimer) return;
-        historyTimer = setInterval(() => {
-          if (!historyBox.classList.contains("open")) return;
-          refreshHistoryWeek();
-        }, 2000);
+
+      function sheetId(end) {
+        if (current?.end === end && current.id) return current.id;
+        return historyWeeks().find((w) => w.weekEnd === end)?.id || "";
       }
 
-      function renderRawGrid(text) {
-        if (currentPlan && currentPlan.mode === "target") {
-          renderTargetPreview();
-          return;
+      const verificationKey = (key) => prefix + "verify:" + key;
+      function loadProof(p) {
+        const proof = readSession(verificationKey(p.key));
+        if (proof?.key !== p.key || (proof.verified && proof.expected !== p.signature)) return null;
+        return proof;
+      }
+      function storeProof(proof) {
+        verification = proof;
+        writeSession(verificationKey(current.key), proof);
+        nextCheckAt = Date.now() + 6000;
+      }
+      function recordApplied(before, week, diff, origin) {
+        const page = getPage();
+        if (!page || page.key !== before.key) throw new Error("应用后 TIM 周次已变化，请回到原周核对。");
+        const prior = waiting() ? verification.prior : before.signature;
+        current = page;
+        const sig = week ? planWeekSig(week) : "";
+        const partial = !!((diff?.skipped?.length || diff?.misses?.length) || diff?.misses > 0);
+        const proof = {
+          key: page.key, id: page.id, end: page.end, expected: page.signature, prior, sig, partial,
+          origin, before: before.total, after: page.total, at: Date.now(), verified: false,
+        };
+        storeProof(origin === "undo" && prior === page.signature ? null : proof);
+        const q = batch?.weeks.get(page.end);
+        if (q) {
+          q.status = !verification ? "pending" : "waiting";
+          q.note = !verification ? "已撤销，请重新核对" : "已填草稿，待在 TIM 保存";
+          q.before = null;
+          saveQueue();
         }
-        const rows = rowsFromText(text);
-        if (!rows.length) {
-          renderPastePrompt();
-          setReadBadge(0, 0);
-          preview.innerHTML = '<div class="empty">把 Excel 区域粘贴到上方后，这里会显示表格预览。</div>';
-          return;
-        }
-        const displayRows = rows.slice(0, 80);
-        const maxCols = Math.min(30, Math.max(...displayRows.map((row) => row.length), 1));
-        const hasHeader = hasHeaderRow(rows);
-        const semantic = !hasHeader && rows.some(looksLikeFullTemplateRow) ? ["Time Type", "Type", "EngCode", "Activity", "Description", "Loc1", "Loc2", ...currentWeekLabels().map((item) => item.label), "Total"] : null;
-        const parsedEntries = looksLikeTimesheetClipboard(text) ? parseExcel(text) : [];
-        const headers = Array.from({
-          length: maxCols
-        }, (_, index) => `<th>${escapeHtml(semantic?.[index] || columnName(index))}</th>`).join("");
-        pasteZone.classList.add("has-data");
-        pasteZone.innerHTML = '<span class="paste-icon" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg></span><strong>数据已识别</strong><span>确认预览无误后，点击“一键填入 Timesheet 网页”</span>';
-        const dataRowCount = parsedEntries.length || (hasHeader ? Math.max(rows.length - 1, 0) : rows.length);
-        setReadBadge(dataRowCount, Math.max(...rows.map((row) => row.length), 1));
-        const planSummary = currentPlan && currentPlan.mode === "delta"
-          ? `<div class="summary"><div class="summary-title">修订数据：${currentPlan.weeks.length} 个周，合计 ${currentPlan.weeks.reduce((sum, week) => sum + week.total, 0).toFixed(1)} 小时</div></div>`
-          : summaryHtml(parsedEntries);
-        preview.innerHTML = `
-        ${planSummary}
-        <div class="table-scroll">
-          <div class="table-caption">粘贴预览：${rows.length} 行，${Math.max(...rows.map((row) => row.length), 1)} 列</div>
-          <table class="raw-table">
-            <thead><tr><th class="row-index">#</th>${headers}</tr></thead>
-            <tbody>
-              ${displayRows.map((row, rowIndex) => `<tr><td class="row-index">${rowIndex + 1}</td>${Array.from({ length: maxCols }, (_, colIndex) => `<td title="${escapeHtml(row[colIndex] || "")}">${escapeHtml(row[colIndex] || "")}</td>`).join("")}</tr>`).join("")}
-            </tbody>
-          </table>
-        </div>
-      `;
-    }
-    function applyClipboardText(text, source = "剪贴板") {
-      const clean = String(text || "").replace(/\0/g, "").trimEnd();
-      if (!clean.trim() || clean === lastClipboardText || clean === textarea.value) return false;
-      if (!looksLikeTimesheetClipboard(clean)) return false;
-      lastClipboardText = clean;
-      pendingDuplicateSignature = "";
-      setFillState("idle");
-      textarea.value = clean;
-      if (viewMode === "rows") {
-        viewMode = "plan";
-        syncViewButtons();
+        const oldRows = before.table.map(rowSignature);
+        const affected = page.table.filter((row) => !isBlankRow(row) && !oldRows.includes(rowSignature(row)));
+        page.vm.$nextTick?.(() => flashTimRows(affected));
+        if (verification) showPageToast(`已填入本周草稿，共 ${page.total} 小时。请在 TIM 点「保存」。`);
+        bump();
+        resetTop();
       }
-      updatePlanFromText(clean);
-      renderRawGrid(clean);
-      persistInput(clean);
-      setStatus(`${source} 已识别`, "ok");
-      runFieldCheck(clean, { autoFix: true });
-      return true;
-    }
-    function keepCurrentDataNotice(source) {
-      setStatus(textarea.value.trim()
-        ? `${source} 不是 Timesheet 格式，已保持当前数据`
-        : `${source} 不是 Timesheet 格式，请粘贴 Excel 工时区域`, "");
-    }    async function pollClipboard() {      if (state.clipboardBusy || document.hidden || !document.hasFocus() || !navigator.clipboard?.readText) return false;      state.clipboardBusy = true;      state.lastClipboardPollAt = Date.now();      try {        if (navigator.permissions?.query) {          const permission = await navigator.permissions.query({ name: "clipboard-read" });          if (permission.state !== "granted") return false;        } else {          return false;        }        const text = await navigator.clipboard.readText();        return applyClipboardText(text, "剪贴板");      } catch {        return false;      } finally {        state.clipboardBusy = false;      }    }    function scheduleClipboardPoll() {      if (Date.now() - state.lastClipboardPollAt < 600) return;      setTimeout(pollClipboard, 0);    }    function startClipboardWatch() {      if (state.clipboardTimer) return;      state.clipboardTimer = setInterval(pollClipboard, 1500);      scheduleClipboardPoll();    }    function renderPreview(rows, warnings = []) {
-      const labels = currentWeekLabels();
-      preview.innerHTML = `
-        ${summaryHtml(rows, "校验后汇总")}
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th>#</th><th>Time</th><th>Type</th><th>EngCode</th><th>Activity</th><th>Description</th><th>Loc</th>${labels.map((x) => `<th>${escapeHtml(x.label)}</th>`).join("")}<th>Total</th></tr></thead>
-            <tbody>
-              ${rows.slice(0, 80).map((row, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(row.timeType)}</td><td>${escapeHtml(row.type)}</td><td>${escapeHtml(row.engCode)}</td><td>${escapeHtml(row.activity)}</td><td>${escapeHtml(row.description || "")}</td><td>${escapeHtml(row.loc1)}/${escapeHtml(row.loc2)}</td>${labels.map((x) => `<td>${escapeHtml(row[x.day] || "")}</td>`).join("")}<td>${escapeHtml(row.rowTotal)}</td></tr>`).join("")}
-            </tbody>
-          </table>
-        </div>
-      `;
-      if (warnings.length) setStatus(`可填写，有 ${warnings.length} 条提醒`, "");
-      else setStatus(`${rows.length} 行 / ${rows.reduce((sum, row) => sum + parseNumber(row.rowTotal), 0).toFixed(1)} 小时`, "ok");
-    }
-  async function ensureText() {
-    if (textarea.value.trim()) return textarea.value;
-    if (!navigator.clipboard?.readText) return textarea.value;
-    if (navigator.permissions?.query) {
-      try {
-        const permission = await navigator.permissions.query({
-          name: "clipboard-read"
-        });
-        if (permission.state !== "granted") return textarea.value;
-      } catch {
-        return textarea.value;
+      function verificationFooter() {
+        const expired = current.signature !== verification.expected;
+        const delayed = Date.now() - verification.at >= 300000;
+        const hint = expired ? "页面已变化，当前草稿与填入结果不同。请先核对本周明细。" :
+          delayed ? "尚未读到保存结果，请在 TIM 保存后手动核对。" : "工时已填入页面，请在 TIM 手动保存。核对通过前不会跳周。";
+        let extra = null;
+        if (expired) extra = ["重新预览", "abandonProof"];
+        else if (state.undoStack.some((it) => it.key === current.key)) extra = ["撤销本次", "undo"];
+        footer("核对保存结果", "verify", expired ? "待核对" : "待保存", hint, "warn", extra);
       }
-    } else {
-      return textarea.value;
-    }
-    const text = await navigator.clipboard.readText();
-    if (text.trim() && looksLikeTimesheetClipboard(text)) applyClipboardText(text, "剪贴板");
-    return textarea.value;
-  }
-  async function run(action) {
-    try {
-      if (action !== "rollforward") pendingRollforward = false;
-      if (action !== "reset") pendingReset = false;
-      if (action !== "engAdd") pendingEngSignature = "";
-      if (action === "check") {
-        descriptionCheck.run();
-        return;
-      }
-      if (action === "close") {
-        cleanupPanel();
-        return;
-      }
-      if (action === "template") {
-        setFillState("loading");
-        try {
-          const fileName = await downloadExcelTemplate((message) => setStatus(message, ""));
-          setStatus(`模板已下载：${fileName}`, "ok");
-        } finally {
-          setFillState("idle");
-        }
-        return;
-      }
-      if (action === "undo") {
-        const result = undo();
-        setStatus(`已撤销到上一步（${result.restored} 行，未保存）`, "ok");
-        refreshDescBar();
-        setTimeout(() => descriptionCheck.run(), 80);
-        return;
-      }
-      if (action === "reset") {
-        const page = pageWeekInfo();
-        const snapshot = state.weekSnapshots.get(page.weekEnd);
-        if (!snapshot) {
-          setStatus(`本周（${weekLabel(page.weekEnd)}）还没有 Copilot 的修改记录，无需重置。快照在第一次应用时保存。`, "warn");
-          return;
-        }
-        const others = [...state.weekSnapshots.keys()].filter((key) => key !== page.weekEnd);
-        if (!pendingReset) {
-          pendingReset = true;
-          setTimeout(() => {
-            pendingReset = false;
-          }, 8000);
-          setStatus(`再点一次「重置」：把 ${weekLabel(page.weekEnd)} 强制恢复到本次会话第一次修改前的状态（只改页面，不保存）。${others.length ? `另有 ${others.length} 周（${others.slice(0, 3).map(weekLabel).join("、")}）也有快照，切到对应周后可以分别重置。` : ""}`, "warn");
-          return;
-        }
-        pendingReset = false;
-        const result = forceResetWeek();
-        if (result.noop) {
-          setStatus("本周页面和初始状态一致，没有需要重置的内容。", "");
-          return;
-        }
-        setStatus(`已把本周恢复到初始状态（${result.rows} 行，未保存）${result.others.length ? `；另有 ${result.others.length} 周快照，切到对应周后可分别重置` : ""}`, "ok");
-        setTimeout(() => descriptionCheck.run(), 80);
-        return;
-      }
-      if (action === "history") {
-        historyBox.classList.toggle("open");
-        if (historyBox.classList.contains("open")) {
-          refreshHistoryWeek();
-          ensureHistoryTimer();
-          setHistoryState("", "");
-        }
-        setTwoCol(historyBox.classList.contains("open"));
-        renderAutorun();
-        return;
-      }
-      if (action === "tutorial") {
-        tutorial.hidden = false;
-        tutorial.scrollTop = 0;
-        return;
-      }
-      if (action === "tutorialClose") {
-        tutorial.hidden = true;
-        return;
-      }
-      if (action === "update") {
-        checkUpdate();
-        return;
-      }
-      if (action === "histJump") {
-        const vm = findTimesheetVm();
-        const id = weekPickEl.value;
-        if (!id) {
-          setHistoryState("周列表还没读出来，等一会儿再试。", "warn");
-          return;
-        }
-        if (vm && String(vm.$data.timesheetId) === String(id)) {
-          setHistoryState("已经在这一周了。", "");
-          return;
-        }
-        setHistoryState("正在跳到所选周…", "");
-        jumpToWeek(id);
-        return;
-      }
-      if (action === "histHome") {
-        setHistoryState("正在刷新回到本周…", "");
-        const home = `${location.origin}/timesheet/current-timesheet`;
-        if (location.href === home) location.reload();
-        else location.assign(home);
-        return;
-      }
-      if (action === "engBatch") {
-        engBatchBox.classList.toggle("open");
-        if (engBatchBox.classList.contains("open")) {
-          engBatchInput.focus();
+      function renderResult() {
+        const { before, verified, partial } = verification;
+        const rows = current.table;
+        const expired = verification.expected !== current.signature;
+        const title = expired ? "当前页面与上次填入的明细不同" :
+          verified ? "本周工时已读回核对" : "已填入草稿，尚未核对保存结果";
+        const message = expired ? "可能已刷新或在 TIM 手动编辑。可重新预览，工具不会自动覆盖本周。" :
+          verified ? "日期、项目、类型、活动、地点、描述和每日小时均与填写结果一致。" : "请在 TIM 点击「保存」。助手只读回核对，不会替你保存或提交。";
+        preview.innerHTML = totalsHtml(before, current.total, "本周合计") + gridHtml(rows, current.end) +
+          note(title, message, verified ? "" : "warn") +
+          (partial ? note("本周有跳过项", "只核对已应用的明细，跳过的部分请单独确认。", "warn") : "") +
+          approvals(rows) + extraInfo(rows);
+        renderPoc(rows);
+        if (!verified) return verificationFooter();
+        const next = nextItem();
+        if (historyOpen && next && next.end !== current.end) {
+          footer("前往下一周", "nextWeek", partial ? "部分核对" : "已核对", "本周保存已核对。提交请在 TIM 完成。");
         } else {
-          pendingEngSignature = "";
+          footer("完成本次填报", "finish", partial ? "部分核对" : "已核对", "已核对保存结果，尚未提交。请在 TIM 确认后手动提交。");
         }
-        return;
       }
-      if (action === "engClear") {
-        engBatchInput.value = "";
-        setEngBatchStatus("");
-        engBatchInput.focus();
-        return;
+      async function verify(manual = false) {
+        if (!waiting() || checking || busy || !current) return;
+        const proof = verification;
+        const requested = batch;
+        const version = revision;
+        checking = true;
+        nextCheckAt = Date.now() + 6000;
+        if (manual) render();
+        let feedback = "";
+        try {
+          const rows = await fetchWeekRows(proof.id);
+          const page = getPage();
+          if (!active || verification !== proof || proof.key !== page?.key || version !== revision) return;
+          if (proof.expected !== page.signature) {
+            stopRun();
+            feedback = "本周明细已变化，未标记为已保存。请核对页面或重新预览。";
+            return;
+          }
+          if (pageTableSignature(rows) !== proof.expected) {
+            if (manual) feedback = "尚未读到相同明细。请先在 TIM 保存，再核对，无需重复填入。";
+            return;
+          }
+          storeProof({ ...proof, verified: true });
+          const q = requested === batch && batch?.weeks.get(proof.end);
+          if (q && q.id === proof.id && q.sig === proof.sig) {
+            q.status = proof.partial ? "skipped" : "verified";
+            q.note = proof.partial ? "已核对已填内容，另有跳过项" : "已保存并核对";
+            saveQueue();
+          } else if (q) {
+            refreshBatch();
+          }
+          if (proof.partial) stopRun();
+          state.systemErrors = [];
+          renderSystemErrors();
+        } catch (error) {
+          if (verification === proof) feedback = `未能核对保存结果。${error.message}`;
+        } finally {
+          checking = false;
+          if (active && proof.key === current?.key && version === revision) {
+            if (manual || verification !== proof || feedback) {
+              render();
+              if (feedback) setStatus(feedback, "warn");
+            }
+            if (verification?.verified && run) advance();
+          }
+        }
       }
-      if (action === "engAdd") {
+
+      function setHistory(value, reload = true) {
+        historyOpen = value;
+        writeSession(prefix + "history", value);
+        root.classList.toggle("two-col", value);
+        historyBox.hidden = !value;
+        $('[data-menu-action="history"]').textContent = value ? "退出批量修改" : "批量修改工时 / 切换周";
+        if (!value) stopRun();
+        restoreRect();
+        if (reload) {
+          if (value) refreshBatch();
+          render();
+        }
+      }
+      function jumpToWeek(id, home = false) {
+        if (dirty() || waiting() || busy) {
+          stopRun();
+          setStatus(dirty() ? "请先应用或放弃本周编辑。" : "请先在 TIM 保存并核对，或撤销本次填入后再切换周次。", "warn");
+          return;
+        }
+        if (!id && !home) { stopRun("历史周列表中没有这周，请先在 TIM 打开对应周。"); return; }
+        if (!home && current?.id === String(id)) return;
+        const path = home ? "/timesheet/current-timesheet" : `/timesheet/settimesheet?timesheetId=${encodeURIComponent(id)}`;
+        location.assign(location.origin + path);
+      }
+
+      function stopRun(message) {
+        run = null;
+        writeSession(prefix + "auto", null);
+        if (historyOpen && active) renderBatch();
+        if (message) setStatus(message, "warn");
+      }
+      function saveQueue() {
+        if (!batch) return;
+        const weeks = Array.from(batch.weeks.values()).map(({ end, sig, id, status, note }) => ({ end, sig, id, status, note }));
+        writeSession(prefix + "queue", weeks);
+      }
+      function nextItem() {
+        return batch && [...batch.weeks.values()].find((item) => !["verified", "matched", "skipped"].includes(item.status));
+      }
+      function refreshBatch(restore = false, keepOthers = false) {
+        if (!historyOpen || !current || !plan?.weeks.length || !noFieldIssues()) {
+          batch = null;
+          if (historyOpen) renderBatch();
+          return;
+        }
+        const previous = readSession(prefix + "queue", []);
+        const weeks = new Map(plan.weeks.map((week) => {
+          const id = sheetId(week.weekEnd);
+          const sig = planWeekSig(week);
+          const live = batch?.weeks.get(week.weekEnd);
+          if (keepOthers && live?.sig === sig && live.id === id && live.status !== "reading") {
+            return [week.weekEnd, { ...live, retained: true }];
+          }
+          const past = previous.find((w) => w.end === week.weekEnd && w.sig === sig && w.id === id);
+          const skipped = past?.status === "skipped";
+          return [week.weekEnd, {
+            end: week.weekEnd, week, id, sig, status: skipped ? "skipped" : "reading",
+            note: skipped ? past.note : "核对中…",
+          }];
+        }));
+        const stamp = JSON.stringify([...weeks].map(([end, w]) => [end, w.id, w.sig]));
+        const task = { weeks, stamp };
+        batch = task;
+        if (restore && !folded && readSession(prefix + "auto") === stamp) run = task;
+        else if (run || restore) stopRun();
+        renderBatch();
+        // Each pass owns its own task object. A superseded request cannot update
+        // the visible queue, persist progress, or start a write for a new paste.
+        mapLimit([...weeks.values()], 3, async (item) => {
+          if (!active || batch !== task || item.retained || item.status === "skipped") return;
+          try {
+            const { id, week, end } = item;
+            if (!id) throw new Error("未找到历史周，请在 TIM 手动打开");
+            const rows = await fetchWeekRows(id);
+            if (!active || batch !== task || item.sig !== planWeekSig(week) || id !== sheetId(end)) return;
+            const proof = readSession(verificationKey(JSON.stringify([id, end])));
+            const before = pageTableSignature(rows);
+            const diff = planWeekChanges(week, rows, id);
+            item.before = before;
+            if (proof && !proof.verified) {
+              item.status = "waiting";
+              item.note = "有未核对的草稿";
+            } else if (diff.blocked) {
+              item.status = "blocked";
+              item.note = diff.error;
+            } else if (diff.noop && (diff.misses.length || diff.skipped.length)) {
+              item.status = "skipped";
+              item.note = "已跳过，未核对全部明细";
+            } else if (diff.noop) {
+              const verified = proof?.verified && proof.sig === item.sig && proof.expected === before;
+              item.status = verified ? "verified" : "matched";
+              item.note = verified ? "已保存并核对" : "与 TIM 一致";
+            } else {
+              item.status = "pending";
+              item.note = `改 ${diff.changes.length + diff.descChanges.length} 处 · 新增 ${diff.newEntries.length} 行 · 预计 ${diff.expectedTotal} h`;
+            }
+          } catch (error) {
+            item.status = "error";
+            item.note = error.message || "未能核对，请重试";
+          }
+          if (active && batch === task) renderBatch();
+        }).then(() => {
+          if (!active || batch !== task) return;
+          saveQueue();
+          renderBatch();
+          if (run === task) advance();
+        });
+      }
+
+
+      function renderBatch() {
+        if (!historyOpen || !current) return;
+        fillWeekPick();
+        if (!batch) {
+          queueEl.innerHTML = note("按周核对", "粘贴带日期的修订表，或从下方选择历史周。");
+          return;
+        }
+        const list = [...batch.weeks.values()];
+        const done = list.filter((w) => ["matched", "verified"].includes(w.status)).length;
+        const skipped = list.filter((w) => w.status === "skipped").length;
+        const reading = list.some((w) => w.status === "reading");
+        const cards = list.map((w) => {
+          const done = ["matched", "verified"].includes(w.status);
+          const stateClass = done ? "saved" : ["error","blocked","waiting"].includes(w.status) ? "warn" : "";
+          return `<button type="button" data-week="${esc(w.end)}" class="wizard-chip ${stateClass} ${w.end === focusWeek ? "current" : ""}">
+            <strong>${esc(dateRange(w.end, true))}</strong>${current.end === w.end ? "　当前页" : ""}
+            <span class="wizard-pre">${esc(w.note)}</span></button>`;
+        }).join("");
+        const canSkip = batch.weeks.get(focusWeek);
+        const skip = canSkip && !["verified","matched","reading","waiting"].includes(canSkip.status) && !run ?
+          `<button type="button" data-action="skipWeek">${canSkip.status === "skipped" ? "重新处理本周" : "跳过所选周"}</button>` : "";
+        queueEl.innerHTML = `<div class="wizard-head"><strong>核对通过 ${done} / ${list.length} 周</strong>${skipped ? `<span>跳过 ${skipped} 周</span>` : ""}</div>
+          ${cards}
+          <button type="button" data-autorun="${run ? "stop" : "start"}" ${!run && (reading || busy || !nextItem()) ? "disabled" : ""}>${run ? "停止自动处理" : reading ? "正在核对" : nextItem() ? "开始自动处理" : "本批已处理"}</button>
+          <div class="bar">${skip}<button type="button" data-action="reread" ${reading || run || busy ? "disabled" : ""}>重新核对</button></div>
+          <p class="muted">仅将无冲突的修订填入页面。每周都要在 TIM 手动保存，读回一致后才会切换。</p>`;
+      }
+      function focusOnWeek(end) {
+        if (busy || !plan?.weeks.some((w) => w.weekEnd === end)) return;
+        if (waiting() || dirty()) return setStatus("请先核对本周保存结果或处理未应用的修改。", "warn");
+        viewMode = "plan";
+        verification = null;
+        focusWeek = end;
+        expandedTargets.clear();
+        bump();
+        render();
+        resetTop();
+      }
+      function advance() {
+        if (!active || !run || batch !== run || busy || folded) return;
+        if (dirty() || viewMode === "rows") return stopRun("已暂停，请先处理本周编辑。");
+        if (waiting()) return;
+        if ([...batch.weeks.values()].some((w) => w.status === "reading")) return;
+        const next = nextItem();
+        if (!next) {
+          const skip = [...batch.weeks.values()].some((w) => w.status === "skipped");
+          stopRun();
+          render();
+          setStatus(skip ? "已处理其余周，跳过的内容仍需人工核对。" : "各周工时已核对，请在 TIM 确认后提交。", skip ? "warn" : "ok");
+          return;
+        }
+        if (next.status === "error") return stopRun(`核对未完成，${next.note}`);
+        if (next.end !== current.end) {
+          if (!next.id) return stopRun("未读取到目标周，请先在 TIM 打开对应周。");
+          jumpToWeek(next.id);
+          return;
+        }
+        focusOnWeek(next.end);
+        if (next.status === "blocked" || action?.diff?.blocked) return stopRun("自动处理已暂停，请先检查冲突并选择对应行。");
+        if (next.status !== "pending" || next.before !== current.signature || next.id !== current.id) {
+          return stopRun("页面与刚才读回的明细不同，已暂停。请核对本周后再处理。");
+        }
+        if (action?.kind !== "target" || !noFieldIssues() || !action.diff?.signature) {
+          return stopRun("已暂停，请检查本周修订内容。");
+        }
+        submitAction(run);
+      }
+      function startRun() {
+        if (!batch || busy || run) return;
+        if (dirty() || waiting()) return setStatus("请先处理本周编辑或核对保存结果。", "warn");
+        if (viewMode !== "plan") setView("plan");
+        run = batch;
+        if (!writeSession(prefix + "auto", run.stamp)) return stopRun("浏览器无法保留进度，请逐周手动处理。");
+        renderBatch();
+        advance();
+      }
+      function skipWeek() {
+        if (!batch || waiting() || busy || run || dirty()) return;
+        const item = batch.weeks.get(focusWeek);
+        if (!item) return;
+        const resume = item.status === "skipped";
+        item.status = resume ? "pending" : "skipped";
+        item.note = resume ? "核对中…" : "人工跳过，未核对";
+        saveQueue();
+        if (resume) refreshBatch();
+        else {
+          const next = nextItem();
+          if (next) focusOnWeek(next.end);
+          renderBatch();
+          setStatus("已标记为人工跳过，不计入核对通过。", "warn");
+        }
+      }
+
+
+      function redrawKeepingFocus() {
+        const el = document.activeElement;
+        const id = root.contains(el) && el.id;
+        const pos = id && el.selectionStart;
+        const scroll = mainCol.scrollTop;
+        render();
+        if (!id) return;
+        const next = document.getElementById(id);
+        if (!next || next === el) return;
+        next.focus({ preventScroll: true });
+        if (pos != null) next.setSelectionRange(pos, pos);
+        mainCol.scrollTop = scroll;
+      }
+      function renderSource() {
+        const source = $(".import-box");
+        const hide = viewMode !== "plan" || !!verification;
+        source.hidden = hide;
+        descBar.hidden = hide || fieldBusy || plan?.mode !== "target" || !noFieldIssues();
+        if (hide) return;
+        const withData = !!(inputText || carry);
+        source.classList.toggle("compact", withData);
+        $(".clear-link").hidden = !withData;
+        $(".start-options").hidden = withData;
+        pasteZone.title = "点击读取或按 Ctrl+V 粘贴 Excel 区域";
+        if (!withData) {
+          pasteZone.innerHTML = "粘贴 Excel 工时 <kbd>Ctrl + V</kbd><small>复制周表或带日期的修订流水，先预览再填入</small>";
+        } else {
+          const count = plan?.entries?.length || fields?.inspected || 0;
+          const rollEnd = current && new Date(weekDays(current.end)[0].getTime() - 86400000);
+          pasteZone.textContent = carry ? `沿用上周 · ${rollEnd ? dateRange(isoDate(rollEnd), true) : ""}` :
+            fieldBusy ? "正在核对 Excel 字段…" : inputError ? "重新粘贴 Excel" :
+            plan?.mode === "empty" ? "Excel · 流水已抵消" :
+            plan?.weeks.length ? `Excel 修订 · ${plan.weeks.length} 周　重新粘贴` : `Excel · ${count} 行　重新粘贴`;
+        }
+        weekBar.innerHTML = !fieldBusy && !historyOpen && plan?.weeks.length > 1 ? plan.weeks.map((week) =>
+          `<button type="button" class="${focusWeek === week.weekEnd ? "current" : ""}" data-week="${esc(week.weekEnd)}">${esc(dateRange(week.weekEnd, true))}</button>`).join("") : "";
+        if (!descBar.hidden) {
+          const count = plan.weeks.reduce((n, week) => n + itemsOf(week).filter((row) => row.originalDescription !== row.description).length, 0);
+          descScopeEl.textContent = count ? `全部 ${plan.weeks.length} 周 · 变更 ${count} 项` : "适用于整份流水";
+          descBar.classList.toggle("active", count > 0);
+        }
+      }
+
+      function renderView() {
+        poc.replaceChildren();
+        if (!current) {
+          preview.innerHTML = note("尚未找到工时表", "请在 TIM 打开要填报的周。");
+          return footer("等待 TIM 工时表", null, "等待页面", "读取到表格后会自动更新。");
+        }
+        if (viewMode === "rows") return renderRowsView();
+        if (verification) return renderResult();
+        if (fieldBusy) {
+          preview.innerHTML = note("正在按你的 TIM 清单核对", "检查项目、活动、工时类型和地点。");
+          return footer("正在核对…", null, "核对中", "核对完成后可以预览。");
+        }
+        if (inputError) {
+          preview.innerHTML = note("请修正 Excel 数据", inputError, "error");
+          return footer("请修正后重新粘贴", null, "待修正", inputError, "error");
+        }
+        if (!noFieldIssues()) {
+          preview.innerHTML = "";
+          return footer("请先修正字段", null, "待修正", "请在上方选择有效值，或修改 Excel 后重新粘贴。", "warn");
+        }
+        if (carry || plan?.mode === "legacy") return renderAppend();
+        if (plan?.mode === "empty") {
+          preview.innerHTML = note("本批流水已全部抵消", "相同项目、活动、地点、描述和日期的工时合计为零。已保留当前表格。");
+          return footer("无需填入", null, "无变动", "没有新增或修改的工时。");
+        }
+        if (selectedWeek()) return renderTarget(selectedWeek());
+        const rows = current.table.filter((row) => !isBlankRow(row));
+        preview.innerHTML = rows.length ? totalsHtml(current.total, current.total, "本周已有工时") +
+          gridHtml(rows, current.end) + approvals(rows) + extraInfo(rows) : note("本周暂无工时", "填入后请在 TIM 保存。所有提交都由你在 TIM 完成。");
+        renderPoc(rows);
+        return footer("等待工时数据", null, "等待数据", rows.length ? "直接修改现有工时，可切换到「本周全部行」。" : "粘贴 Excel 或沿用上周，核对后填入本周。");
+      }
+
+      function render() {
+        if (!active) return;
+        const page = getPage();
+        if (page?.key !== current?.key) {
+          clearEdits();
+          carry = null;
+          state.systemErrors = [];
+          renderSystemErrors();
+          expandedTargets.clear();
+          duplicateChoices.clear();
+          confirmation = "";
+          verification = page ? loadProof(page) : null;
+          if (plan?.weeks.some((w) => w.weekEnd === page?.end)) focusWeek = page.end;
+          if (run && current) stopRun();
+        } else if (verification?.verified && verification.expected !== page?.signature) {
+          verification = null;
+        }
+        current = page;
+        pageStamp = page ? JSON.stringify([page.key, page.signature]) : "";
+        $(".week-date").textContent = dateRange(page?.end);
+        $('[data-action="undo"]').disabled = !page || busy || dirty() || !state.undoStack.some((it) => it.key === page.key);
+        $('[data-menu-action="reset"]').disabled = !page || dirty() || !state.weekSnapshots.has(page.key);
+        for (const btn of viewSwitch.querySelectorAll("button")) {
+          btn.setAttribute("aria-pressed", String(btn.dataset.view === viewMode));
+          btn.disabled = busy;
+        }
+        renderSource();
+        renderBatch();
+        renderView();
+      }
+      function setView(next) {
+        if (next === viewMode || busy) return;
+        if (dirty()) return setStatus("请先应用本周编辑，或点「放弃修改」再返回。", "warn");
+        stopRun();
+        confirmation = "";
+        viewMode = next;
+        render();
+        resetTop();
+      }
+      function requireCurrent(key) {
+        const page = getPage();
+        if (!active || !page || key !== actionKey(page)) throw new Error("本周明细或输入已变化，已取消操作。请重新核对预览。");
+        return page;
+      }
+      async function withBusy(work) {
+        if (busy || !active) return;
+        busy = true;
+        fillButton.disabled = true;
+        fillButton.textContent = "正在处理…";
+        mainCol.inert = true;
+        let error = "";
+        try { await work(); }
+        catch (err) {
+          error = err.message || String(err);
+          stopRun();
+          confirmation = "";
+        } finally {
+          busy = false;
+          mainCol.inert = false;
+          render();
+          if (error) setStatus(error, "error");
+        }
+      }
+
+      async function submitAction(auto = null) {
+        const chosen = action;
+        if (busy || !chosen?.kind || !current) return;
+        const { kind, key, diff } = chosen;
+        if (key !== actionKey(getPage() || {})) {
+          stopRun();
+          render();
+          setStatus("本周明细已变化，请重新核对后再操作。", "warn");
+          return;
+        }
+        if (kind === "verify") return verify(true);
+        if (kind === "finish" || kind === "skip") {
+          const skipped = kind === "skip";
+          storeProof(null);
+          clearInput();
+          render();
+          setStatus(skipped ? "已跳过重复记录，本周工时未变。" : "本次核对已完成。请记得在 TIM 确认并提交。", "ok");
+          return;
+        }
+        if (kind === "jump") return jumpToWeek(sheetId(focusWeek));
+        if (kind === "nextWeek") {
+          const next = nextItem();
+          if (next) { focusOnWeek(next.end); jumpToWeek(next.id); }
+          return;
+        }
+        if (chosen.ask && !auto) {
+          confirmation = diff?.signature || key;
+          render();
+          return;
+        }
+        await withBusy(async () => {
+          const before = requireCurrent(key);
+          const week = kind === "target" ? selectedWeek() : null;
+          let result;
+          if (kind === "edit") {
+            await saveEdits();
+            viewMode = "plan";
+            if (verification?.verified) verification = null;
+          } else if (kind === "append") {
+            const snapshot = capturePage();
+            const built = await validateAndBuild(chosen.entries, setStatus);
+            requireCurrent(key);
+            appendRows(built.rows, snapshot, true);
+          } else if (kind === "target") {
+            const isCurrent = () => active && (!auto || run === auto && batch === auto) && key === actionKey(getPage() || {});
+            result = await previewOrApplyPlan(plan, week, { confirm: diff.signature, isCurrent }, setStatus);
+            if (!result.applied) throw new Error(result.error || "预览已变化，请再次确认。");
+          } else return;
+          recordApplied(before, week, result, kind);
+          carry = null;
+        });
+      }
+      function restorePrevious(reset) {
+        if (busy || dirty() || !current) return;
+        if (reset && !window.confirm("恢复为本周第一次操作前的工时？本周的撤销记录也会清空。")) return;
+        stopRun();
+        const before = getPage();
+        try {
+          const result = reset ? forceResetWeek() : undo();
+          if (result.noSnapshot || result.noop) { render(); setStatus("本周没有需要恢复的修改。"); return; }
+          recordApplied(before, null, null, "undo");
+          render();
+          if (!verification) {
+            refreshBatch();
+            setStatus(reset ? "已恢复本周初始数据。" : "已撤销本周上次修改。", "ok");
+          }
+        } catch (err) { setStatus(err.message, "error"); }
+      }
+
+
+      function menu(show) {
+        toolsMenu.hidden = !show;
+        $('[data-action="more"]').setAttribute("aria-expanded", String(show));
+      }
+      function addProjects() {
         const codes = parseEngCodeList(engBatchInput.value);
-        if (!codes.length) {
-          setEngBatchStatus("先粘贴项目编号：一行一个，也支持逗号、空格、分号分隔。", "warn");
-          engBatchInput.focus();
-          return;
-        }
-        const signature = codes.join(",");
-        if (pendingEngSignature !== signature) {
-          pendingEngSignature = signature;
-          setEngBatchStatus(`识别到 ${codes.length} 个编号：${codes.slice(0, 12).join("、")}${codes.length > 12 ? "…" : ""}。点「加入项目清单」会调用 TIM 自己的 Add Engagement，加入你的项目清单（不会提交工时）；再点一次确认。`, "warn");
-          return;
+        if (!codes.length) return setEngBatchStatus("请先粘贴项目编号。", "warn");
+        const sig = codes.join(",");
+        if (pendingEngSignature !== sig) {
+          pendingEngSignature = sig;
+          return setEngBatchStatus(`识别到 ${codes.length} 个编号，${codes.slice(0, 12).join("、")}${codes.length > 12 ? "…" : ""}。再次点击将调用 TIM 的 Add Engagement，加入项目清单，不会提交工时。`, "warn");
         }
         pendingEngSignature = "";
-        setFillState("loading");
-        try {
-          const result = await batchAddEngagements(codes, (message) => setEngBatchStatus(message, ""));
-          const parts = [];
-          if (result.added.length) parts.push(`已加入 ${result.added.length} 个`);
-          if (result.failed.length) parts.push(`${result.failed.length} 个失败：${result.failed.slice(0, 4).map((item) => `${item.code}${item.msg ? `（${item.msg}）` : ""}`).join("、")}${result.failed.length > 4 ? "…" : ""}`);
-          if (result.unknown.length) parts.push(`${result.unknown.length} 个不在你的 TIM 项目清单里：${result.unknown.slice(0, 6).join("、")}${result.unknown.length > 6 ? "…" : ""}`);
-          const summary = parts.join("；") || "没有可添加的编号。";
-          const kind = result.failed.length || result.unknown.length ? "warn" : "ok";
-          setEngBatchStatus(summary, kind);
-          setStatus(`批量加项目：${summary}`, kind);
-          if (result.added.length) state.myEng.loadedAt = 0;
-        } finally {
-          setFillState("idle");
-        }
-        return;
-      }
-      if (action === "rollforward") {
-        setFillState("loading");
-        const result = await rollforwardFromLastWeek({
-          force: pendingRollforward
+        withBusy(async () => {
+          const result = await batchAddEngagements(codes, (msg) => setEngBatchStatus(msg));
+          const parts = [`已加入 ${result.added.length} 个`];
+          if (result.failed.length) parts.push(`失败 ${result.failed.length} 个，${result.failed.slice(0, 4).map((item) => item.code + " " + item.msg).join("、")}`);
+          if (result.unknown.length) parts.push(`未找到 ${result.unknown.slice(0, 6).join("、")}`);
+          setEngBatchStatus(parts.join("。"), result.failed.length || result.unknown.length ? "warn" : "ok");
+          if (result.added.length) {
+            state.myEng.loadedAt = 0;
+            state.cache.engLists.clear();
+            if (inputText && !dirty() && !waiting()) await retryCheck();
+          }
         });
-        if (result.needConfirm) {
-          pendingRollforward = true;
-          setFillState("idle");
-          setStatus(`本周已有 ${result.existing} 行数据，再点一次「沿用上周」确认追加（上周 ${result.source} 行）`, "warn");
-          return;
-        }
-        pendingRollforward = false;
-        setFillState("success");
-        setStatus(`已沿用上周 ${result.source} 行（未保存）${result.reused ? `，复用空行 ${result.reused}` : ""}`, "ok");
-        setTimeout(() => descriptionCheck.run(), 80);
-        setTimeout(() => setFillState("idle"), 1500);
-        return;
       }
-      if (action === "fill") {
-        setFillState("loading");
-        const text = await ensureText();
-        if (!currentPlan) updatePlanFromText(text);
-        if (fieldBusy) {
-          setFillState("idle");
-          setStatus("正在核对字段，稍等一下再点。", "");
-          return;
-        }
-        await runFieldCheck(textarea.value || text, { autoFix: false });
-        if (pendingFieldIssues.length) {
-          setFillState("idle");
-          setStatus(`还有 ${pendingFieldIssues.length} 处字段和 TIM 不一致，先在「字段体检」里点选修正，再应用。`, "warn");
-          fieldCheck.scrollIntoView?.({
-            block: "nearest"
-          });
-          return;
-        }
-        const plan = currentPlan;
-        if (plan && (plan.mode === "target" || plan.mode === "delta" || plan.mode === "absolute") && plan.weeks.length) {
-          const page = pageWeekInfo();
-          const onPage = page.weekEnd ? plan.weeks.find((item) => item.weekEnd === page.weekEnd) : null;
-          const week = onPage || plan.weeks.find((item) => item.weekEnd === activeWeek) || plan.weeks[0];
-          activeWeek = week.weekEnd;
-          let result = await previewOrApplyPlan(plan, week, { confirm: pendingApplySignature }, setStatus);
-          if (result.noop) {
-            pendingApplySignature = "";
-            setFillState("idle");
-            if (result.misses && result.misses.length) {
-              setStatus(`与当前页面一致；${result.misses.length} 项转出记录的工时已换到别处（页面没有这一项的旧行），无需处理（${weekLabel(week.weekEnd)}）。`, "ok");
-            } else {
-              setStatus(`与当前页面一致，没有需要修改的内容（${weekLabel(week.weekEnd)}）。`, "ok");
-            }
-            return;
-          }
-          if (result.needConfirm) {
-            const descOnly = result.descChanges.length > 0 && !result.changes.length && !result.newEntries.length && !result.clearRows && !result.descConflicts.length && !result.ambiguous.length && !result.shortfalls.length;
-            if (descOnly) {
-              result = await previewOrApplyPlan(plan, week, { confirm: result.signature }, setStatus);
-            } else {
-              pendingApplySignature = result.signature;
-              setFillState("confirmApply");
-              const parts = [`将修改 ${result.changes.length} 处工时${result.descChanges.length ? `、改 ${result.descChanges.length} 行描述` : ""}${result.newEntries.length ? `、新增 ${result.newEntries.length} 行` : ""}（${weekLabel(week.weekEnd)}）`];
-              if (result.ambiguous.length) parts.push(`${result.ambiguous.length} 项找到多行，按第一行处理`);
-              if (result.descConflicts.length) parts.push(`${result.descConflicts.length} 项描述有多个候选，将跳过`);
-              if (result.shortfalls.length) parts.push(`${result.shortfalls.length} 处会扣减到 0`);
-              if (result.clearRows) parts.push(`${result.clearRows} 行会扣到 0 并清除（TIM 不接受 0 小时行）`);
-              if (result.misses.length) parts.push(`${result.misses.length} 项转出记录无需处理（页面无旧行）`);
-              const sample = result.descChanges.slice(0, 2).map((change) => `「${change.from || "空"}→${change.to}」`).join("、");
-              if (sample) parts.push(`描述示例：${sample}${result.descChanges.length > 2 ? " 等" : ""}`);
-              setStatus(`${parts.join("；")}。核对无误后再点一次确认。`, "warn");
-              return;
-            }
-          }
-          pendingApplySignature = "";
-          refreshSummary();
-          setTimeout(() => descriptionCheck.run(), 80);
-          const done = [];
-          if (result.changes) done.push(`改 ${result.changes} 处工时`);
-          if (result.descChanged) done.push(result.changes || result.added || result.cleared ? `改 ${result.descChanged} 行描述` : `改 ${result.descChanged} 行描述（工时未动）`);
-          if (result.added) done.push(`新增 ${result.added} 行`);
-          if (result.cleared) done.push(`清除 ${result.cleared} 行`);
-          const notes = [];
-          if (result.ambiguous) notes.push(`${result.ambiguous} 项按第一行处理`);
-          if (result.descConflicts) notes.push(`${result.descConflicts} 项描述有多个候选，已跳过`);
-          if (result.shortfalls) notes.push(`${result.shortfalls} 处扣减到 0`);
-          if (result.misses) notes.push(`${result.misses} 项转出记录无需处理`);
-          setStatus(`${done.length ? done.join("，") : "没有修改"}（未保存，请手动保存）${notes.length ? `；${notes.join("；")}` : ""}`, "ok");
-          verifyAppliedWeek(result);
-          markQueueApplied(week.weekEnd);
-          setFillState("success");
-          setTimeout(() => setFillState("idle"), 1800);
-          return;
-        }
-        const result = await validateAndBuild(text, setStatus);
-        renderPreview(result.rows, result.warnings);
-        const signature = fillSignature(result.rows);
-        const duplicates = detectDuplicateHours(result.rows);
-        if (duplicates.length && pendingDuplicateSignature !== signature) {
-          pendingDuplicateSignature = signature;
-          setFillState("confirmDuplicate");
-          setStatus(duplicateMessage(duplicates), "warn");
-          return;
-        }
-        pendingDuplicateSignature = "";
-        const appended = appendRows(result.rows);
-        refreshSummary();
-        setTimeout(() => descriptionCheck.run(), 80);
-        setStatus(`已填写 ${appended.added} 行`, "ok");
-        setFillState("success");
-        setTimeout(() => setFillState("idle"), 1500);
-        return;
-      }
-    } catch (err) {
-      console.error(err);
-      if (action === "fill" || action === "rollforward") setFillState("error");
-      const message = err.message || String(err);
-      setStatus(/Cannot find BOM timesheet Vue model/.test(message) ? "TIM 表格还没加载完，等页面里出现工时表后再试。" : message, "error");
-    }
-  }
 
-  function cleanupPanel() {
-    window.removeEventListener("focus", focusHandler);
-    document.removeEventListener("visibilitychange", visibilityHandler);
-    document.removeEventListener("pointerdown", activityHandler, true);
-    document.removeEventListener("keydown", activityHandler, true);
-    document.removeEventListener("paste", documentPasteHandler, true);
-    head.removeEventListener("pointerdown", startDrag);
-    if (dragMoveHandler) document.removeEventListener("pointermove", dragMoveHandler, true);
-    if (dragUpHandler) document.removeEventListener("pointerup", dragUpHandler, true);
-    dragMoveHandler = null;
-    dragUpHandler = null;
-    if (resizeGrip) resizeGrip.removeEventListener("pointerdown", startResize);
-    if (gripMoveHandler) document.removeEventListener("pointermove", gripMoveHandler, true);
-    if (gripUpHandler) document.removeEventListener("pointerup", gripUpHandler, true);
-    gripMoveHandler = null;
-    gripUpHandler = null;
-    window.removeEventListener("resize", clampOnViewportChange);
-    if (vmWatchTimer) {
-      clearInterval(vmWatchTimer);
-      vmWatchTimer = null;
-    }
-    state.focusHandler = null;
-    state.visibilityHandler = null;
-    state.activityHandler = null;
-    state.documentPasteHandler = null;
-    if (state.clipboardTimer) {
-      clearInterval(state.clipboardTimer);
-      state.clipboardTimer = null;
-    }
-    if (historyTimer) {
-      clearInterval(historyTimer);
-      historyTimer = null;
-    }
-    if (autorunTimer) {
-      clearInterval(autorunTimer);
-      autorunTimer = null;
-    }
-    if (updatePollTimer) {
-      clearInterval(updatePollTimer);
-      updatePollTimer = null;
-    }
-    stopWeekVerify();
-    if (descRuleTimer) {
-      clearTimeout(descRuleTimer);
-      descRuleTimer = null;
-    }
-    document.removeEventListener("pointerdown", menuOutsideHandler, true);
-    window.removeEventListener("timcopilot:notices", noticesHandler);
-    uninstallSystemErrorHooks();
-    root.remove();
-    delete window.__bomSmartFillPanel;
-  }
-  root.addEventListener("click", (event) => {
-    const action = event.target?.closest?.("[data-action]")?.dataset?.action;
-    if (action) run(action);
-  }); pasteZone.addEventListener("paste", (event) => {
-    const text = event.clipboardData?.getData("text/plain") || "";
-    if (!text) return;
-    event.preventDefault();
-    if (!applyClipboardText(text, "粘贴内容")) keepCurrentDataNotice("粘贴内容");
-  });
-  const documentPasteHandler = (event) => {
-    if (root.contains(event.target)) return;
-    const text = event.clipboardData?.getData("text/plain") || "";
-    if (!text || !looksLikeTimesheetClipboard(text)) return;
-    const target = event.target;
-    const tag = String(target?.tagName || "").toLowerCase();
-    const editable = target?.isContentEditable || ["input", "textarea", "select"].includes(tag);
-    if (editable) return;
-    event.preventDefault();
-    applyClipboardText(text, "粘贴内容");
-  }; state.documentPasteHandler = documentPasteHandler; pasteZone.addEventListener("dragover", (event) => {
-    event.preventDefault();
-    pasteZone.classList.add("paste-zone--active");
-  }); pasteZone.addEventListener("dragleave", () => pasteZone.classList.remove("paste-zone--active")); pasteZone.addEventListener("drop", (event) => {
-    const text = event.dataTransfer?.getData("text/plain") || "";
-    pasteZone.classList.remove("paste-zone--active");
-    if (!text) return;
-    event.preventDefault();
-    if (!applyClipboardText(text, "拖入内容")) keepCurrentDataNotice("拖入内容");
-  });
-  const focusHandler = () => scheduleClipboardPoll();
-  const visibilityHandler = () => {
-    if (!document.hidden) scheduleClipboardPoll();
-  };
-  const activityHandler = () => scheduleClipboardPoll(); state.focusHandler = focusHandler; state.visibilityHandler = visibilityHandler; state.activityHandler = activityHandler; pasteZone.addEventListener("click", () => {
-    pasteZone.focus();
-    scheduleClipboardPoll();
-  }); head.addEventListener("pointerdown", startDrag); window.addEventListener("focus", focusHandler); document.addEventListener("visibilitychange", visibilityHandler); document.addEventListener("pointerdown", activityHandler, true); document.addEventListener("keydown", activityHandler, true); document.addEventListener("paste", documentPasteHandler, true); textarea.addEventListener("input", () => {
-    pendingDuplicateSignature = "";
-    setFillState("idle");
-    updatePlanFromText(textarea.value);
-    renderRawGrid(textarea.value);
-    persistInput(textarea.value);
-    scheduleFieldCheck(textarea.value);
-  }); descModeEl.addEventListener("change", () => {
-    descRule.mode = descModeEl.value === "uniform" ? "uniform" : "replace";
-    descBar.classList.toggle("uniform", descRule.mode === "uniform");
-    storeDescRule();
-    refreshDescBar();
-    scheduleDescPlanRebuild();
-  });
-  [descFromEl, descToEl].forEach((input) => input.addEventListener("input", () => {
-    descRule.from = descFromEl.value;
-    descRule.to = descToEl.value;
-    storeDescRule();
-    refreshDescBar();
-    scheduleDescPlanRebuild();
-  })); const workWrap = document.createElement("div");
-  workWrap.className = "work";
-  const colA = document.createElement("div");
-  colA.className = "col col-a";
-  const colB = document.createElement("div");
-  colB.className = "col col-b";
-  workWrap.appendChild(colA);
-  workWrap.appendChild(colB);
-  root.insertBefore(workWrap, root.querySelector(".bottom"));
-  [root.querySelector(".paste-wrap"), descBar].forEach((node) => { if (node) colA.appendChild(node); });
-  colA.appendChild(historyBox);
-  [weekBar, engBatchBox, fieldCheck].forEach((node) => { if (node) colA.appendChild(node); });
-  colB.appendChild(root.querySelector(".preview-shell"));
-  document.body.appendChild(root); renderRawGrid(""); setStatus("", ""); loadDescRule(); restoreInput(); restorePanelRect(); loadAutorun();
-  try {
-    const pendingResult = JSON.parse(localStorage.getItem("bomCopilot.updateResult") || "null");
-    if (pendingResult && Number(pendingResult.at) && Date.now() - Number(pendingResult.at) < 120000) {
-      localStorage.removeItem("bomCopilot.updateResult");
-      applyUpdateResult(pendingResult);
-    }
-  } catch {}
-  if (autorun.active) {
-    historyBox.classList.add("open");
-    ensureHistoryTimer();
-    ensureAutorunTimer();
-    setTwoCol(true);
-    renderAutorun();
-    autorunRetry = { at: Date.now(), n: 0 };
-    setTimeout(autorunStep, 1500);
-  }
-  pasteZone.focus(); startClipboardWatch();
-  const resizeGrip = root.querySelector(".resize-grip");
-  if (resizeGrip) resizeGrip.addEventListener("pointerdown", startResize);
-  window.addEventListener("resize", clampOnViewportChange);
-  let vmWatchTimer = null;
-  let vmWatchTicks = 0;
-  const vmWatchTick = () => {
-    vmWatchTicks += 1;
-    if (vmWatchTicks > 240) {
-      clearInterval(vmWatchTimer);
-      vmWatchTimer = null;
-      return;
-    }
-    if (!hasTimesheetVm()) return;
-    clearInterval(vmWatchTimer);
-    vmWatchTimer = null;
-    try {
-      if (String(textarea.value || "").trim()) updatePlanFromText(textarea.value);
-      refreshDescBar();
-      scheduleFieldCheck(textarea.value);
-      if (!String(status.textContent || "").trim() || status.textContent === "正在读取本周表格…") {
-        setStatus("已读到本周表格，可以粘贴 Excel 数据。", "");
+      listen(root, "click", (event) => {
+        const btn = event.target.closest("button");
+        if (!btn || btn.disabled) return;
+        const name = btn.dataset.action || btn.dataset.menuAction;
+        if (name !== "more") menu(false);
+        if (btn.dataset.autorun === "stop") return stopRun("已停止批量处理，进度保留在本标签页。");
+        if (name === "fold" || name === "expand") return setFolded(name === "fold");
+        if (busy) return;
+        if (btn.dataset.view) return setView(btn.dataset.view);
+        if (btn.dataset.targetAction) return chooseTarget(btn);
+        if (btn.dataset.rowAction) return changeRow(btn);
+        if (btn.dataset.week) {
+          stopRun();
+          return focusOnWeek(btn.dataset.week);
+        }
+        if (btn.dataset.autorun === "start") return startRun();
+        if (btn.dataset.sysAction === "showRows") return setView("rows");
+        if (btn.dataset.sysAction === "dismiss") { state.systemErrors = []; renderSystemErrors(); render(); return; }
+        switch (name) {
+          case "more": menu(toolsMenu.hidden); break;
+          case "fill": submitAction(); break;
+          case "paste": readClipboard(true); break;
+          case "keep": pendingPaste = ""; $(".clipboard-choice").hidden = true; render(); break;
+          case "replace": receiveText(pendingPaste, true, true); break;
+          case "clear": clearInput(); render(); break;
+          case "undo": restorePrevious(false); break;
+          case "reset": restorePrevious(true); break;
+          case "discard": clearEdits(); bump(); render(); break;
+          case "abandonProof":
+            if (!window.confirm("结束上次核对，按当前页面重新预览？不会更改 TIM 表格或提交工时。")) break;
+            stopRun();
+            storeProof(null);
+            bump();
+            refreshBatch();
+            render();
+            break;
+          case "rollforward": withBusy(beginCarry); break;
+          case "clearRule": descFromEl.value = descToEl.value = ""; applyRule(); break;
+          case "reloadOptions":
+            seenLookups.clear();
+            rowLookupState.failed.clear();
+            rowLookupState.lastEngLoad = 0;
+            state.myEng.loadedAt = 0;
+            state.myEng.byCode.clear();
+            state.cache.lookups.clear();
+            render();
+            break;
+          case "history": setHistory(!historyOpen); break;
+          case "histJump": stopRun(); jumpToWeek(weekPickEl.value); break;
+          case "histHome": stopRun(); jumpToWeek("", true); break;
+          case "reread": refreshBatch(); break;
+          case "skipWeek": skipWeek(); break;
+          case "engBatch":
+            engBatchBox.hidden = !engBatchBox.hidden;
+            pendingEngSignature = "";
+            if (!engBatchBox.hidden) { resetTop(); engBatchInput.focus(); }
+            break;
+          case "engClear": engBatchInput.value = pendingEngSignature = ""; setEngBatchStatus(""); break;
+          case "engAdd": addProjects(); break;
+          case "tutorial": tutorial.hidden = false; $('[data-action="tutorialClose"]').focus(); break;
+          case "tutorialClose": tutorial.hidden = true; $('[data-action="more"]').focus(); break;
+          case "update": checkUpdate(); break;
+          case "template":
+            withBusy(() => downloadExcelTemplate((msg) => setStatus(msg)));
+            break;
+        }
+      });
+
+      listen(root, "change", (event) => {
+        const el = event.target;
+        if (busy) return;
+        if (el.matches("select[data-target-field], [data-conflict]")) return chooseTarget(el);
+        if (el.matches("select[data-row-field]")) return changeRow(el);
+        if (el === descModeEl) return applyRule();
+        if (el.matches("[data-action=autoClip]")) {
+          autoClip = el.checked;
+          writeSession(prefix + "autoClip", autoClip);
+          return;
+        }
+        if (el.matches("[data-duplicate]")) {
+          const id = Number(el.dataset.duplicate);
+          if (el.checked) duplicateChoices.add(id);
+          else duplicateChoices.delete(id);
+        } else if (carry && el.matches("input[type=checkbox][data-copy-index], [data-copy-hours]")) {
+          if (el.matches("[data-copy-hours]")) carry.includeHours = el.checked;
+          else if (el.checked) carry.selected.add(Number(el.dataset.copyIndex));
+          else carry.selected.delete(Number(el.dataset.copyIndex));
+          duplicateChoices.clear();
+        } else return;
+        bump();
+        render();
+      });
+      const onEditorInput = (event) => {
+        const el = event.target;
+        if (busy || event.isComposing || !el.isConnected) return;
+        if (el === engBatchInput) { pendingEngSignature = ""; return; }
+        if (!el.matches("input")) return;
+        if (el === descFromEl || el === descToEl) return scheduleRule();
+        if (el.dataset.rowField) changeRow(el);
+        if (el.dataset.targetField) chooseTarget(el);
+        if (el.dataset.copyField && carry) {
+          carry.hours[Number(el.dataset.copyIndex)][el.dataset.copyField] = el.value;
+          duplicateChoices.clear();
+          bump();
+          redrawKeepingFocus();
+        }
+      };
+      listen(root, "input", onEditorInput);
+      listen(root, "compositionend", onEditorInput);
+      listen(root, "toggle", ({ target }) => {
+        const key = target.dataset?.detail;
+        if (!target.isConnected || !key) return;
+        if (target.open) openDetails.add(key); else openDetails.delete(key);
+      }, true);
+      listen(document, "pointerdown", (e) => {
+        if (!e.target.closest("#bom-smart-fill-panel .tools")) menu(false);
+      }, true);
+      listen(document, "keydown", (e) => {
+        if (e.key !== "Escape") return;
+        if (!tutorial.hidden) tutorial.hidden = true;
+        menu(false);
+      });
+      listen(document, "paste", (event) => {
+        if (folded || !tutorial.hidden || event.target.closest?.("input, textarea, [contenteditable=true], select")) return;
+        const text = event.clipboardData?.getData("text/plain") || "";
+        if (!pasteZone.contains(event.target) && !canReadSheet(text)) return;
+        event.preventDefault();
+        receiveText(text, true);
+      }, true);
+      listen(pasteZone, "dragover", (e) => e.preventDefault());
+      listen(pasteZone, "drop", (e) => { e.preventDefault(); receiveText(e.dataTransfer.getData("text/plain"), true); });
+      listen(window, "focus", () => readClipboard());
+      listen(document, "visibilitychange", () => readClipboard());
+
+      function observePage() {
+        if (!active || busy) return;
+        const page = getPage();
+        const stamp = page ? JSON.stringify([page.key, page.signature]) : "";
+        if (stamp !== pageStamp) {
+          const changedWeek = page?.key !== current?.key;
+          if (changedWeek && run) stopRun();
+          render();
+          if (changedWeek && page && inputText && !fieldBusy) importText(inputText, true);
+          else if (changedWeek && page) refreshBatch(true);
+        }
+        if (waiting() && !dirty() && !checking && current && Date.now() >= nextCheckAt) {
+          if (Date.now() - verification.at < 300000) verify();
+          else if (nextCheckAt !== Infinity) {
+            nextCheckAt = Infinity;
+            if (run) stopRun();
+            render();
+          }
+        }
       }
-      if (autorun.active) autorunStep();
-    } catch {}
-  };
-  if (hasTimesheetVm()) {
-    if (!String(status.textContent || "").trim()) setStatus("已读到本周表格，可以粘贴 Excel 数据。", "");
-    if (autorun.active) setTimeout(autorunStep, 600);
-  } else {
-    setStatus("正在读取本周表格…", "");
-    vmWatchTimer = setInterval(vmWatchTick, 500);
-  }
-  return {
-    root,
-    simulateSystemError,
-    destroy() {
-      cleanupPanel();
-    },
-  };
-}
+
+      loadDescRule();
+      $('[data-action="autoClip"]').checked = autoClip;
+      root.classList.toggle("folded", folded);
+      installSystemErrorHooks();
+      setHistory(historyOpen, false);
+      render();
+      const previousInput = readText();
+      if (previousInput) {
+        lastClipboardText = previousInput;
+        if (current) importText(previousInput, true);
+        else inputText = previousInput;
+      }
+      const pageTimer = setInterval(observePage, 1100);
+      const clipTimer = setInterval(() => readClipboard(), 2400);
+      return {
+        root,
+        simulateSystemError: (msg) => noteSystemError(msg || "字段不允许写入", "手动模拟"),
+        destroy() {
+          active = false;
+          events.abort();
+          clearInterval(pageTimer);
+          clearInterval(clipTimer);
+          clearInterval(updatePollTimer);
+          clearTimeout(descRuleTimer);
+          clearTimeout(showPageToast.timer);
+          document.getElementById("bom-copilot-toast")?.remove();
+          window.removeEventListener("timcopilot:notices", noticesHandler);
+          uninstallSystemErrorHooks();
+          root.remove();
+        },
+      };
+    }
+
 
 function destroy() {
   try { window.__bomSmartFillPanel?.destroy?.(); } catch {}
-  if (state.clipboardTimer) {
-    clearInterval(state.clipboardTimer);
-    state.clipboardTimer = null;
-  }
-  if (state.focusHandler) {
-    window.removeEventListener("focus", state.focusHandler);
-    state.focusHandler = null;
-  }
-  if (state.visibilityHandler) {
-    document.removeEventListener("visibilitychange", state.visibilityHandler);
-    state.visibilityHandler = null;
-  }
-  if (state.activityHandler) {
-    document.removeEventListener("pointerdown", state.activityHandler, true);
-    document.removeEventListener("keydown", state.activityHandler, true);
-    state.activityHandler = null;
-  }
-  if (state.documentPasteHandler) {
-    document.removeEventListener("paste", state.documentPasteHandler, true);
-    state.documentPasteHandler = null;
-  }
   document.querySelector("#bom-smart-fill-panel")?.remove();
   delete window.__bomSmartFill;
   delete window.__bomSmartFillPanel;
