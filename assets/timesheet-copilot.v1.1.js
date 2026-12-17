@@ -636,7 +636,7 @@ void((() => {
           };
         }).filter((week) => week.items.length);
         weeks.sort((a, b) => String(a.weekEnd).localeCompare(String(b.weekEnd)));
-        if (!weeks.length) throw new Error("识别到日期和小时列，但把转入/转出成对抵消后，没有剩下要处理的工时。");
+        if (!weeks.length) throw new Error("识别到日期和小时列，但每一项按天相加都是 0，没有需要写入的工时。");
         return {
           mode: "target",
           weeks
@@ -3251,10 +3251,18 @@ void((() => {
           const isActive = week.weekEnd === activeWeek;
           const isPage = week.weekEnd === page.weekEnd;
           const isNet = week.mode === "target" || week.mode === "delta";
-          const negative = isNet && week.minus < -0.049;
-          const classes = ["week-chip", isActive ? "active" : "", isPage ? "page" : "", negative ? "negative" : ""].filter(Boolean).join(" ");
+          const classes = ["week-chip", isActive ? "active" : "", isPage ? "page" : ""].filter(Boolean).join(" ");
           const count = isNet ? `${week.items.length} 项` : `${week.entries.length} 行`;
-          const hours = week.mode === "target" ? `+${week.plus.toFixed(1)} / ${week.minus.toFixed(1)}h` : `${week.mode === "delta" && week.total > 0 ? "+" : ""}${(week.total || 0).toFixed(1)}h`;
+          let hours;
+          if (week.mode === "target") {
+            const writeH = round1(week.items.reduce((sum, item) => sum + Math.max(0, parseNumber(item.total)), 0));
+            const skipN = week.items.filter((item) => parseNumber(item.total) <= 0.049).length;
+            hours = `${writeH > 0.049 ? `写入 +${writeH.toFixed(1)}h` : "无需处理"}${skipN ? ` · 跳过 ${skipN}` : ""}`;
+          } else if (week.mode === "delta") {
+            hours = `${week.total > 0 ? "+" : ""}${(week.total || 0).toFixed(1)}h`;
+          } else {
+            hours = `${(week.total || 0).toFixed(1)}h`;
+          }
           chips.push(`<button class="${classes}" type="button" data-week="${escapeHtml(week.weekEnd)}" title="${escapeHtml(weekLabel(week.weekEnd))}${isPage ? "" : " · 点击切换到这一周"}"><span>${escapeHtml(weekLabel(week.weekEnd))}</span><small>${escapeHtml(count)} ${escapeHtml(hours)}</small></button>`);
         });
         weekBar.innerHTML = chips.join("");
@@ -3822,12 +3830,13 @@ void((() => {
         const expanded = targetState.expanded.has(key);
         const changed = Boolean(item.override && Object.keys(item.override).length);
         const labels = Object.fromEntries(currentWeekLabels().map((entry) => [entry.day, entry.label]));
+        const skip = parseNumber(item.total) <= 0.049;
         const days = dayFields
           .filter((day) => Math.abs(item.netByDay[day] || 0) >= 0.05)
           .map((day) => `${labels[day] || day} ${item.netByDay[day] > 0 ? "+" : ""}${round1(item.netByDay[day]).toFixed(1)}`)
-          .join(" · ");
+          .join(" · ") + (skip ? " · 最终为 0，跳过" : "");
         const plus = item.plus > 0.049 ? `<span class="target-hours">+${item.plus.toFixed(1)}h</span>` : "";
-        const minus = item.minus < -0.049 ? `<span class="target-hours negative">${item.minus.toFixed(1)}h</span>` : "";
+        const minus = item.minus < -0.049 ? `<span class="target-hours negative" title="转出记录：另一半转入在导出范围外，TIM 里没有这一行可扣">${item.minus.toFixed(1)}h</span>` : "";
         const descFrom = String(item.descriptionFrom || "");
         const descLine = descFrom ? `<div class="target-desc" title="${escapeHtml(descFrom)} → ${escapeHtml(item.description || "")}">描述改成：${escapeHtml(clipText(descFrom))} → ${escapeHtml(clipText(item.description || ""))}</div>` : "";
         return `<div class="target-item ${changed ? "changed" : ""}">
@@ -3889,7 +3898,9 @@ void((() => {
         const pageOk = week.weekEnd === page.weekEnd;
         const descStats = descPlanStats(week);
         const descNote = descStats.rows ? ` · 将改 ${descStats.rows} 行描述` : "";
-        const head = `<div class="summary"><div class="summary-title">本周目标工时 ${week.plus > 0.049 ? `+${week.plus.toFixed(1)}h` : "0h"}${week.minus < -0.049 ? ` / ${week.minus.toFixed(1)}h` : ""} · ${week.items.length} 项${descNote}${pageOk ? " · 当前页一致" : ` · 当前页是 ${escapeHtml(weekLabel(page.weekEnd))}，先在 TIM 切到这一周`}</div></div>`;
+        const writeH = round1(week.items.reduce((sum, item) => sum + Math.max(0, parseNumber(item.total)), 0));
+        const skipN = week.items.filter((item) => parseNumber(item.total) <= 0.049).length;
+        const head = `<div class="summary"><div class="summary-title">本周 ${week.items.length} 项${writeH > 0.049 ? ` · 写入 ${writeH.toFixed(1)}h` : ""}${skipN ? ` · ${skipN} 项最终为 0，跳过` : ""}${descNote}${pageOk ? " · 当前页一致" : ` · 当前页是 ${escapeHtml(weekLabel(page.weekEnd))}，先在 TIM 切到这一周`}</div></div>`;
         const items = week.items.slice(0, 60).map((item, index) => targetItemHtml(week, item, index)).join("");
         const more = week.items.length > 60 ? `<div class="empty">还有 ${week.items.length - 60} 项未显示</div>` : "";
         preview.innerHTML = `${head}<div class="table-scroll"><div class="target-list">${items}${more}</div></div>`;
@@ -4862,10 +4873,9 @@ void((() => {
           const descCount = Array.isArray(diff.descChanges) ? diff.descChanges.length : 0;
           const conflictCount = Array.isArray(diff.descConflicts) ? diff.descConflicts.length : 0;
           const addedCount = Array.isArray(diff.newEntries) ? diff.newEntries.length : 0;
-          const missCount = Array.isArray(diff.misses) ? diff.misses.length : 0;
           const ambiguousCount = Array.isArray(diff.ambiguous) ? diff.ambiguous.length : 0;
           const shortCount = Array.isArray(diff.shortfalls) ? diff.shortfalls.length : 0;
-          const consistent = !changeCount && !descCount && !addedCount && !missCount && !ambiguousCount && !shortCount && !conflictCount && !diff.clearRows;
+          const consistent = !changeCount && !descCount && !addedCount && !ambiguousCount && !shortCount && !conflictCount && !diff.clearRows;
           if (consistent) {
             queueState.states[weekEnd] = "saved";
             saveQueueState();
@@ -4880,7 +4890,6 @@ void((() => {
             if (changeCount) parts.push(`${changeCount} 处还没生效`);
             if (descCount) parts.push(`${descCount} 行描述还没生效`);
             if (addedCount) parts.push(`${addedCount} 行还没新增`);
-            if (missCount) parts.push(`${missCount} 项找不到旧行`);
             if (conflictCount) parts.push(`${conflictCount} 项描述有多个候选`);
             if (diff.clearRows) parts.push(`${diff.clearRows} 行还没清除`);
             setHistoryState(`TIM 里还没生效：${parts.join("、") || "仍有差异"}。在 TIM 点「保存」后再核对。`, "warn");
@@ -5063,10 +5072,10 @@ void((() => {
                 if (addedList.length) parts.push(`新增 ${addedList.length} 行`);
                 if (diff.clearRows) parts.push(`清 ${diff.clearRows} 行`);
                 if (!parts.length) parts.push("与 TIM 一致");
-                if (missCount) parts.push(`${missCount} 项找不到旧行`);
+                if (missCount) parts.push(`${missCount} 项最终为 0`);
                 if (ambiguousCount) parts.push(`${ambiguousCount} 项找到多行`);
                 if (conflictCount) parts.push(`${conflictCount} 项描述有多个候选`);
-                const kind = missCount || ambiguousCount || conflictCount ? "warn" : changes.length || descList.length || addedList.length || diff.clearRows ? "diff" : "ok";
+                const kind = ambiguousCount || conflictCount ? "warn" : changes.length || descList.length || addedList.length || diff.clearRows ? "diff" : "ok";
                 const detail = [
                   ...descList.slice(0, 4).map((change) => ({ kind: "desc", eng: change.engCode, act: change.activity, from: change.from, to: change.to })),
                   ...changes.map((change) => ({ eng: change.engCode, act: change.activity, day: change.day, from: change.from, to: change.to })),
@@ -5239,7 +5248,7 @@ void((() => {
         const dataRowCount = parsedEntries.length || (hasHeader ? Math.max(rows.length - 1, 0) : rows.length);
         setReadBadge(dataRowCount, Math.max(...rows.map((row) => row.length), 1));
         const planSummary = currentPlan && currentPlan.mode === "delta"
-          ? `<div class="summary"><div class="summary-title">修订数据：${currentPlan.weeks.length} 个周，合计 ${currentPlan.weeks.reduce((sum, week) => sum + week.total, 0).toFixed(1)} 小时（正为增，负为减）</div></div>`
+          ? `<div class="summary"><div class="summary-title">修订数据：${currentPlan.weeks.length} 个周，合计 ${currentPlan.weeks.reduce((sum, week) => sum + week.total, 0).toFixed(1)} 小时</div></div>`
           : summaryHtml(parsedEntries);
         preview.innerHTML = `
         ${planSummary}
@@ -5507,14 +5516,14 @@ void((() => {
             pendingApplySignature = "";
             setFillState("idle");
             if (result.misses && result.misses.length) {
-              setStatus(`页面里没找到可扣减的行（${result.misses.length} 项），请确认已打开 ${weekLabel(week.weekEnd)} 的页面。`, "warn");
+              setStatus(`与当前页面一致；${result.misses.length} 项是转出记录，TIM 里本来就没有这一行，已跳过（${weekLabel(week.weekEnd)}）。`, "ok");
             } else {
               setStatus(`与当前页面一致，没有需要修改的内容（${weekLabel(week.weekEnd)}）。`, "ok");
             }
             return;
           }
           if (result.needConfirm) {
-            const descOnly = result.descChanges.length > 0 && !result.changes.length && !result.newEntries.length && !result.clearRows && !result.descConflicts.length && !result.ambiguous.length && !result.shortfalls.length && !result.misses.length;
+            const descOnly = result.descChanges.length > 0 && !result.changes.length && !result.newEntries.length && !result.clearRows && !result.descConflicts.length && !result.ambiguous.length && !result.shortfalls.length;
             if (descOnly) {
               result = await previewOrApplyPlan(plan, week, { confirm: result.signature }, setStatus);
             } else {
@@ -5525,7 +5534,7 @@ void((() => {
               if (result.descConflicts.length) parts.push(`${result.descConflicts.length} 项描述有多个候选，将跳过`);
               if (result.shortfalls.length) parts.push(`${result.shortfalls.length} 处会扣减到 0`);
               if (result.clearRows) parts.push(`${result.clearRows} 行会扣到 0 并清除（TIM 不接受 0 小时行）`);
-              if (result.misses.length) parts.push(`${result.misses.length} 项找不到行且为负数，将跳过`);
+              if (result.misses.length) parts.push(`${result.misses.length} 项转出记录没有对应旧行，跳过`);
               const sample = result.descChanges.slice(0, 2).map((change) => `「${change.from || "空"}→${change.to}」`).join("、");
               if (sample) parts.push(`描述示例：${sample}${result.descChanges.length > 2 ? " 等" : ""}`);
               setStatus(`${parts.join("；")}。核对无误后再点一次确认。`, "warn");
@@ -5544,7 +5553,7 @@ void((() => {
           if (result.ambiguous) notes.push(`${result.ambiguous} 项按第一行处理`);
           if (result.descConflicts) notes.push(`${result.descConflicts} 项描述有多个候选，已跳过`);
           if (result.shortfalls) notes.push(`${result.shortfalls} 处扣减到 0`);
-          if (result.misses) notes.push(`${result.misses} 项未找到`);
+          if (result.misses) notes.push(`${result.misses} 项转出记录已跳过`);
           setStatus(`${done.length ? done.join("，") : "没有修改"}（未保存，请手动保存）${notes.length ? `；${notes.join("；")}` : ""}`, "ok");
           verifyAppliedWeek(result);
           markQueueApplied(week.weekEnd);

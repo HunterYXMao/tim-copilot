@@ -6,7 +6,7 @@
                   {
                       "repoPath":  "assets/timesheet-copilot.v1.1.js",
                       "path":  "assets/timesheet-copilot.v1.1.js",
-                      "sha256":  "f7a9c8ce3ee57a09c5dc6331a00778b6e023e81db7d11cd0c8491269a03e8dcd"
+                      "sha256":  "87cb2cd418005d54de04a14e68bf2774d368c8ac58ca54b79dae4446ee694e5a"
                   },
                   {
                       "repoPath":  "launcher/open-copilot.ps1",
@@ -16,7 +16,7 @@
                   {
                       "repoPath":  "README.md",
                       "path":  "README.md",
-                      "sha256":  "25afb805bf1a2b363fcae28a1a2fac76b00aac17f5d5bbf9f4cc544c7a4da2ce"
+                      "sha256":  "54ccee39739bb33cbfc1b88ba49f6679913dbd8af87251ba553d2f6ee5a624c7"
                   }
               ],
     "notices":  [
