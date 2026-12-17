@@ -1,6 +1,6 @@
 void((() => {
     if (window.__bomSmartFill?.destroy) window.__bomSmartFill.destroy();
-    const APP_VERSION = "v1.4.1";
+    const APP_VERSION = "v1.4.2";
     const STORAGE_KEY = "bomCopilot.v1.1.lastInput";
     const dayFields = ["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"];
     const dayByIndex = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
