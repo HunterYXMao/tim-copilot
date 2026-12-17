@@ -1,6 +1,6 @@
 void((() => {
     if (window.__bomSmartFill?.destroy) window.__bomSmartFill.destroy();
-    const APP_VERSION = "v1.4.2";
+    const APP_VERSION = "v1.4.3";
     const STORAGE_KEY = "bomCopilot.v1.1.lastInput";
     const dayFields = ["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"];
     const dayByIndex = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -2249,7 +2249,7 @@ void((() => {
         "下拉选项来自「下载模板当天」你的 TIM 清单。新增项目/活动后，旧模板下拉里可能没有，可以直接手动输入（会提示），粘贴回面板时会按 TIM 实时清单核对并纠正。",
         "批量添加项目：面板右上角 ⋯ →「批量加项目」，粘贴编号，一次加入 TIM 项目清单。",
         "Timesheet 表每行一项；填完复制整片区域，粘贴回面板，核对字段后再应用。",
-        "宽表流水 表一行一笔流水（日期 + 小时，正负都行）；适合按通知批量改历史周的描述/工时，粘贴后面板会按周汇总排队。",
+        "宽表流水 表一行一笔流水（日期 + 小时，正负都行）。换项目/活动时：转出行填负数、转入行填正数，同一键的正负相加就是这一项当周最终保留的工时；Transfer Out / Transfer In 的写法也认。",
         "改历史周：粘贴宽表流水 → 设置描述规则 → ⋯ →「批量修改工时」→「一键开始处理」，逐周自动填入；每周请自己在 TIM 点保存，工具检测到保存后自动去下一周。",
         "工具只改 TIM 页面，不保存也不提交；保存请自己在 TIM 里点。扣到 0 小时的行 TIM 不接受，工具会自动清除。",
         "让同事更新：面板右上角 ⋯ →「检查更新」，会在后台自动更新到最新版；使用教程也在同一个菜单里。",
@@ -2885,13 +2885,13 @@ void((() => {
       tutorial.innerHTML = `
         <div class="tutorial-card">
           <div class="tutorial-head"><strong>使用教程 · 批量修改工时</strong><button type="button" data-action="tutorialClose">知道啦</button></div>
-          <div class="tutorial-step"><b>1. 准备修订宽表</b><p>从 Excel 复制修订后的明细（表头至少含 <code>EngCode</code>、<code>TransactionDate</code>、<code>ChargeHours</code>，建议含 <code>Time Type</code>、<code>Type</code>、<code>Activity</code>、<code>Description</code>），回到本页粘贴到上方。面板会按周自动汇总成「本周修改」。</p></div>
+          <div class="tutorial-step"><b>1. 准备修订宽表</b><p>从 Excel 复制修订后的明细（表头至少含 <code>EngCode</code>、<code>TransactionDate</code>、<code>ChargeHours</code>，建议含 <code>Time Type</code>、<code>Type</code>、<code>Activity</code>、<code>Description</code>、<code>Amend Status Desc</code>），回到本页粘贴到上方。面板会按周自动汇总成「本周修改」。</p><p>宽表里的 <code>Transfer Out</code> 是转出行（记负数）、<code>Transfer In</code> 是转入行（记正数），它们成对出现（TIM 里叫 Deleted / Current）。面板按「周 + 项目 + 活动 + 描述」把正负相加，得到这一周每一项最终应保留的工时：负数表示工时换到了别处，页面里没有这一项的旧行时无需处理，不会去改别的项目/活动。</p></div>
           <div class="tutorial-step"><b>2. 设置描述规则</b><p>在「按通知改描述」里选「查找替换」或「统一改成」，填好旧文字/新文字。预览会标出要改描述的行；描述只改页面上已经有的行，工时数字不变。</p></div>
           <div class="tutorial-step"><b>3. 一键开始处理</b><p>点右上角 <code>⋯</code> → <code>批量修改工时（历史周 + 描述）</code>，面板切成左右两栏，点「一键开始处理」。它会逐周跳转、自动把改动填进页面，并在 TIM 表格里高亮改过的行。</p></div>
           <div class="tutorial-step"><b>4. 人工保存</b><p>每一周填好后，请在 TIM 里自己点「保存」。面板每 6 秒只读读回核对，检测到保存后自动前往下一周；中途想停就点「停止自动处理」。</p></div>
           <div class="tutorial-step"><b>5. 收尾确认</b><p>全部周都显示「已生效」后，在 TIM 里确认总工时并提交。Copilot 从不代你保存或提交，改动只在浏览器页面里。</p></div>
           <div class="tutorial-step"><b>6. 模板与更新</b><p><code>⋯</code> → <code>下载模板</code> 的 Excel 里有「宽表流水」页，可直接按行填日期和小时；<code>⋯</code> → <code>检查更新</code> 让 Copilot 在后台自动更新到最新版。</p></div>
-          <div class="tutorial-tip">提示：改历史周前先确认 TIM 允许编辑该周（Processed 的周需要先在 TIM 撤销/重开）。切周或刷新页面后面板会自动恢复，宽表和规则都不会丢。</div>
+          <div class="tutorial-tip">提示：Processed 的周通常可以直接改；保存不了时先在 TIM 里重新打开该周再保存。切周或刷新页面后面板会自动恢复，宽表和规则都不会丢。</div>
         </div>`;
       root.appendChild(tutorial);
 
@@ -3256,8 +3256,8 @@ void((() => {
           let hours;
           if (week.mode === "target") {
             const writeH = round1(week.items.reduce((sum, item) => sum + Math.max(0, parseNumber(item.total)), 0));
-            const skipN = week.items.filter((item) => parseNumber(item.total) <= 0.049).length;
-            hours = `${writeH > 0.049 ? `写入 +${writeH.toFixed(1)}h` : "无需处理"}${skipN ? ` · 跳过 ${skipN}` : ""}`;
+            const outN = week.items.filter((item) => parseNumber(item.plus) <= 0.049).length;
+            hours = `${writeH > 0.049 ? `保留 ${writeH.toFixed(1)}h` : "无需处理"}${outN ? ` · 转出 ${outN} 项` : ""}`;
           } else if (week.mode === "delta") {
             hours = `${week.total > 0 ? "+" : ""}${(week.total || 0).toFixed(1)}h`;
           } else {
@@ -3370,7 +3370,7 @@ void((() => {
         const claimed = new Set();
         (week.items || []).forEach((item) => {
           if (!String(item.description || "").trim()) return;
-          if (!(Number(item.total) > 0.049)) return;
+          if (!dayFields.some((day) => Math.abs(Number(item.netByDay && item.netByDay[day]) || 0) >= 0.05)) return;
           const pair = pairDescRow(table, item);
           if (!pair.row) {
             out.missing += 1;
@@ -3830,13 +3830,13 @@ void((() => {
         const expanded = targetState.expanded.has(key);
         const changed = Boolean(item.override && Object.keys(item.override).length);
         const labels = Object.fromEntries(currentWeekLabels().map((entry) => [entry.day, entry.label]));
-        const skip = parseNumber(item.total) <= 0.049;
+        const outOnly = parseNumber(item.plus) <= 0.049;
         const days = dayFields
           .filter((day) => Math.abs(item.netByDay[day] || 0) >= 0.05)
           .map((day) => `${labels[day] || day} ${item.netByDay[day] > 0 ? "+" : ""}${round1(item.netByDay[day]).toFixed(1)}`)
-          .join(" · ") + (skip ? " · 最终为 0，跳过" : "");
+          .join(" · ") + (outOnly ? " · 转出记录（工时换到别处）" : "");
         const plus = item.plus > 0.049 ? `<span class="target-hours">+${item.plus.toFixed(1)}h</span>` : "";
-        const minus = item.minus < -0.049 ? `<span class="target-hours negative" title="转出记录：另一半转入在导出范围外，TIM 里没有这一行可扣">${item.minus.toFixed(1)}h</span>` : "";
+        const minus = item.minus < -0.049 ? `<span class="target-hours negative" title="转出：工时已换到别的 code/活动（转入记录可能在同周、也可能在别的周）；页面还有这一项的旧行就扣掉，没有就无需处理">${item.minus.toFixed(1)}h</span>` : "";
         const descFrom = String(item.descriptionFrom || "");
         const descLine = descFrom ? `<div class="target-desc" title="${escapeHtml(descFrom)} → ${escapeHtml(item.description || "")}">描述改成：${escapeHtml(clipText(descFrom))} → ${escapeHtml(clipText(item.description || ""))}</div>` : "";
         return `<div class="target-item ${changed ? "changed" : ""}">
@@ -3899,8 +3899,8 @@ void((() => {
         const descStats = descPlanStats(week);
         const descNote = descStats.rows ? ` · 将改 ${descStats.rows} 行描述` : "";
         const writeH = round1(week.items.reduce((sum, item) => sum + Math.max(0, parseNumber(item.total)), 0));
-        const skipN = week.items.filter((item) => parseNumber(item.total) <= 0.049).length;
-        const head = `<div class="summary"><div class="summary-title">本周 ${week.items.length} 项${writeH > 0.049 ? ` · 写入 ${writeH.toFixed(1)}h` : ""}${skipN ? ` · ${skipN} 项最终为 0，跳过` : ""}${descNote}${pageOk ? " · 当前页一致" : ` · 当前页是 ${escapeHtml(weekLabel(page.weekEnd))}，先在 TIM 切到这一周`}</div></div>`;
+        const outN = week.items.filter((item) => parseNumber(item.plus) <= 0.049).length;
+        const head = `<div class="summary"><div class="summary-title">本周 ${week.items.length} 项${writeH > 0.049 ? ` · 写入 ${writeH.toFixed(1)}h` : ""}${outN ? ` · ${outN} 项转出记录（工时已换到别处）` : ""}${descNote}${pageOk ? " · 当前页一致" : ` · 当前页是 ${escapeHtml(weekLabel(page.weekEnd))}，先在 TIM 切到这一周`}</div></div>`;
         const items = week.items.slice(0, 60).map((item, index) => targetItemHtml(week, item, index)).join("");
         const more = week.items.length > 60 ? `<div class="empty">还有 ${week.items.length - 60} 项未显示</div>` : "";
         preview.innerHTML = `${head}<div class="table-scroll"><div class="target-list">${items}${more}</div></div>`;
@@ -5072,7 +5072,7 @@ void((() => {
                 if (addedList.length) parts.push(`新增 ${addedList.length} 行`);
                 if (diff.clearRows) parts.push(`清 ${diff.clearRows} 行`);
                 if (!parts.length) parts.push("与 TIM 一致");
-                if (missCount) parts.push(`${missCount} 项最终为 0`);
+                if (missCount) parts.push(`${missCount} 项转出已生效`);
                 if (ambiguousCount) parts.push(`${ambiguousCount} 项找到多行`);
                 if (conflictCount) parts.push(`${conflictCount} 项描述有多个候选`);
                 const kind = ambiguousCount || conflictCount ? "warn" : changes.length || descList.length || addedList.length || diff.clearRows ? "diff" : "ok";
@@ -5516,7 +5516,7 @@ void((() => {
             pendingApplySignature = "";
             setFillState("idle");
             if (result.misses && result.misses.length) {
-              setStatus(`与当前页面一致；${result.misses.length} 项是转出记录，TIM 里本来就没有这一行，已跳过（${weekLabel(week.weekEnd)}）。`, "ok");
+              setStatus(`与当前页面一致；${result.misses.length} 项转出记录的工时已换到别处（页面没有这一项的旧行），无需处理（${weekLabel(week.weekEnd)}）。`, "ok");
             } else {
               setStatus(`与当前页面一致，没有需要修改的内容（${weekLabel(week.weekEnd)}）。`, "ok");
             }
@@ -5534,7 +5534,7 @@ void((() => {
               if (result.descConflicts.length) parts.push(`${result.descConflicts.length} 项描述有多个候选，将跳过`);
               if (result.shortfalls.length) parts.push(`${result.shortfalls.length} 处会扣减到 0`);
               if (result.clearRows) parts.push(`${result.clearRows} 行会扣到 0 并清除（TIM 不接受 0 小时行）`);
-              if (result.misses.length) parts.push(`${result.misses.length} 项转出记录没有对应旧行，跳过`);
+              if (result.misses.length) parts.push(`${result.misses.length} 项转出记录无需处理（页面无旧行）`);
               const sample = result.descChanges.slice(0, 2).map((change) => `「${change.from || "空"}→${change.to}」`).join("、");
               if (sample) parts.push(`描述示例：${sample}${result.descChanges.length > 2 ? " 等" : ""}`);
               setStatus(`${parts.join("；")}。核对无误后再点一次确认。`, "warn");
@@ -5553,7 +5553,7 @@ void((() => {
           if (result.ambiguous) notes.push(`${result.ambiguous} 项按第一行处理`);
           if (result.descConflicts) notes.push(`${result.descConflicts} 项描述有多个候选，已跳过`);
           if (result.shortfalls) notes.push(`${result.shortfalls} 处扣减到 0`);
-          if (result.misses) notes.push(`${result.misses} 项转出记录已跳过`);
+          if (result.misses) notes.push(`${result.misses} 项转出记录无需处理`);
           setStatus(`${done.length ? done.join("，") : "没有修改"}（未保存，请手动保存）${notes.length ? `；${notes.join("；")}` : ""}`, "ok");
           verifyAppliedWeek(result);
           markQueueApplied(week.weekEnd);

@@ -120,48 +120,25 @@ function Invoke-Cdp($socket, [int]$id, [string]$method, $params) {
 
 $StateExpr = @'
 (() => {
-  if (!/\/timesheet(\/|\?|$)/.test(location.pathname)) return { ready: false };
-  if (!document.body || document.readyState === 'loading') return { ready: false };
-  let rows = 0;
-  let timesheetId = '';
   const app = document.querySelector('#app');
-  if (app && app.__vue__) {
-    let vm = null;
-    const walk = v => {
-      if (!v || vm) return;
-      if (Array.isArray(v.$data && v.$data.tableData) && v.$data.timesheetId) vm = v;
-      (v.$children || []).forEach(walk);
-    };
-    walk(app.__vue__);
-    if (vm) {
-      rows = vm.$data.tableData.length;
-      timesheetId = vm.$data.timesheetId;
-    }
-  }
-  let ask = '';
-  try { ask = localStorage.getItem('bomCopilot.updateAsk') || ''; } catch (e) {}
+  if (!app || !app.__vue__) return { ready: false };
+  let vm = null;
+  const walk = v => {
+    if (!v || vm) return;
+    if (Array.isArray(v.$data && v.$data.tableData) && v.$data.timesheetId) vm = v;
+    (v.$children || []).forEach(walk);
+  };
+  walk(app.__vue__);
+  if (!vm) return { ready: false };
   return {
     ready: true,
-    rows: rows,
-    timesheetId: timesheetId,
+    rows: vm.$data.tableData.length,
+    timesheetId: vm.$data.timesheetId,
     panel: !!document.getElementById('bom-smart-fill-panel'),
-    ask: ask,
-    ver: String(window.__cpVersion || ''),
     href: location.href
   };
 })()
 '@
-
-function Invoke-PageExpr($page, [string]$expression) {
-  $ws = New-Object System.Net.WebSockets.ClientWebSocket
-  try {
-    $connect = $ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [System.Threading.CancellationToken]::None)
-    if (-not $connect.Wait(3000)) { throw 'connect timeout' }
-    Invoke-Cdp $ws 1 'Runtime.evaluate' @{ expression = $expression; returnByValue = $true } | Out-Null
-  } finally {
-    $ws.Dispose()
-  }
-}
 
 function Get-PageState($page) {
   $ws = New-Object System.Net.WebSockets.ClientWebSocket
@@ -335,21 +312,14 @@ function Save-FilesFromZip([string]$repo, [string]$tag, $files, [string]$temp) {
   return $true
 }
 
-function Invoke-SelfUpdate([switch]$Force) {
+function Invoke-SelfUpdate {
   $script:LatestNotices = '[]'
   $script:LatestVersion = ''
   $script:UpdateChannel = 'prod'
-  $script:UpdateResult = @{ at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); ok = $true; latest = ''; updated = $false; error = '' }
-  if (-not (Test-Path -LiteralPath $UpdateBasePath)) {
-    $script:UpdateResult.ok = $false
-    $script:UpdateResult.error = '未配置更新源（update-base.txt）'
-    return
-  }
+  if (-not (Test-Path -LiteralPath $UpdateBasePath)) { return }
   $repo = ([System.IO.File]::ReadAllText($UpdateBasePath)).Trim()
   if ($repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
     Write-Log 'update-base.txt 应填 owner/repo'
-    $script:UpdateResult.ok = $false
-    $script:UpdateResult.error = 'update-base.txt 应填 owner/repo'
     return
   }
   try {
@@ -365,17 +335,9 @@ function Invoke-SelfUpdate([switch]$Force) {
     $info = Get-LatestInfo $repo $ref
   } catch {
     Write-Log ('检查更新失败：' + $_.Exception.Message)
-    $script:UpdateResult.ok = $false
-    $script:UpdateResult.error = ('检查更新失败：' + $_.Exception.Message)
-    $script:UpdateResult.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     return
   }
-  if (-not $info) {
-    $script:UpdateResult.ok = $false
-    $script:UpdateResult.error = '检查更新失败：拿不到 latest.json'
-    $script:UpdateResult.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    return
-  }
+  if (-not $info) { return }
   $noticeList = @($info.notices | Where-Object { $_ })
   if ($noticeList.Count -eq 1) {
     $script:LatestNotices = '[' + (ConvertTo-Json -InputObject ([string]$noticeList[0]) -Compress) + ']'
@@ -383,15 +345,9 @@ function Invoke-SelfUpdate([switch]$Force) {
     $script:LatestNotices = ConvertTo-Json -InputObject ([string[]]$noticeList) -Compress
   }
   $script:LatestVersion = [string]$info.version
-  $script:UpdateResult.latest = [string]$info.version
   $installed = ConvertTo-Version (Get-InstalledVersion)
   $latest = ConvertTo-Version ([string]$info.version)
-  if ($latest -le $installed) {
-    $script:UpdateResult.latest = (Get-InstalledVersion)
-    if ($Force) { Write-Log ('手动检查更新：已是最新版本 ' + $installed) }
-    $script:UpdateResult.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    return
-  }
+  if ($latest -le $installed) { return }
   Write-Log ("发现新版本 $($info.version)（当前 $installed，channel $($script:UpdateChannel)）")
   $temp = Join-Path $env:TEMP ('timcopilot-update-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $temp -Force | Out-Null
@@ -430,17 +386,9 @@ function Invoke-SelfUpdate([switch]$Force) {
     $finalVersion = [string]$manifest.version
     if (-not $finalVersion) { $finalVersion = [string]$info.version }
     [System.IO.File]::WriteAllText($VersionPath, $finalVersion, (New-Object System.Text.UTF8Encoding $false))
-    $script:UpdateResult.latest = $finalVersion
-    if ($updated -gt 0) {
-      $script:UpdateResult.updated = $true
-      Write-Log ("已更新到 $finalVersion（$updated 个文件）")
-    } else {
-      Write-Log ("版本标记已更新到 $finalVersion")
-    }
+    if ($updated -gt 0) { Write-Log ("已更新到 $finalVersion（$updated 个文件）") } else { Write-Log ("版本标记已更新到 $finalVersion") }
   } catch {
     $failed = $true
-    $script:UpdateResult.ok = $false
-    $script:UpdateResult.error = ('更新失败：' + $_.Exception.Message)
     Write-Log ('更新失败：' + $_.Exception.Message)
   } finally {
     try { Remove-Item -LiteralPath $temp -Recurse -Force } catch {}
@@ -448,7 +396,6 @@ function Invoke-SelfUpdate([switch]$Force) {
   if ($failed -and $info.force) {
     Write-Log '强制更新未完成；面板会提示用户关闭 TIM 窗口后重开'
   }
-  $script:UpdateResult.at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 }
 
 function New-Prelude {
@@ -458,12 +405,7 @@ function New-Prelude {
   if ($script:LatestVersion) {
     $latestJson = ConvertTo-Json -InputObject ([string]$script:LatestVersion) -Compress
   }
-  $verJson = '""'
-  try {
-    $installed = Get-InstalledVersion
-    if ($installed) { $verJson = ConvertTo-Json -InputObject ([string]$installed) -Compress }
-  } catch {}
-  return "window.__cpNotices=$notices;window.__cpUpdate={latest:$latestJson,channel:'$($script:UpdateChannel)'};window.__cpVersion=$verJson;"
+  return "window.__cpNotices=$notices;window.__cpUpdate={latest:$latestJson,channel:'$($script:UpdateChannel)'};"
 }
 
 $mutex = [System.Threading.Mutex]::new($false, $MutexName)
@@ -541,7 +483,6 @@ try {
   $bundleText = [System.IO.File]::ReadAllText($BundlePath)
   $bundleStamp = (Get-Item -LiteralPath $BundlePath).LastWriteTimeUtc
   $loopTick = 0
-  $updateBusy = $false
   while (Test-Cdp) {
     $loopTick += 1
     if ($loopTick % 120 -eq 0) {
@@ -554,7 +495,6 @@ try {
     }
     $stamp = (Get-Item -LiteralPath $BundlePath).LastWriteTimeUtc
     $reload = $stamp -gt $bundleStamp
-    $installedVer = (Get-InstalledVersion) -replace '^[vV]', ''
     if ($reload) {
       $bundleText = [System.IO.File]::ReadAllText($BundlePath)
       Write-Log '检测到新面板文件，重新注入'
@@ -564,43 +504,7 @@ try {
       try {
         $state = Get-PageState $p
         if (-not ($state -and $state.ready)) { continue }
-        if ($state.ask -and -not $updateBusy) {
-          $updateBusy = $true
-          try {
-            Invoke-PageExpr $p "try{localStorage.removeItem('bomCopilot.updateAsk')}catch(e){}"
-            Write-Log '面板请求检查更新'
-            Invoke-SelfUpdate -Force
-            $result = $script:UpdateResult
-            if (-not $result) {
-              $result = @{ at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); ok = $false; latest = ''; updated = $false; error = '后台未返回结果' }
-            }
-            $payload = ($result | ConvertTo-Json -Compress)
-            $expr = "try{localStorage.setItem('bomCopilot.updateResult'," + (ConvertTo-Json -InputObject $payload -Compress) + ")}catch(e){}"
-            Invoke-PageExpr $p $expr
-            $newStamp = (Get-Item -LiteralPath $BundlePath).LastWriteTimeUtc
-            if ($newStamp -gt $bundleStamp) {
-              $bundleText = [System.IO.File]::ReadAllText($BundlePath)
-              $bundleStamp = $newStamp
-              $stamp = $newStamp
-              $prelude = New-Prelude
-              Write-Log '检查更新后重新载入面板'
-              Inject-Panel $p $prelude $bundleText
-              Write-Log ('注入面板 ' + $p.url)
-              $updateBusy = $false
-              continue
-            }
-          } catch {
-            Write-Log ('检查更新失败：' + $_.Exception.Message)
-          } finally {
-            $updateBusy = $false
-          }
-        }
-        $stateVer = ([string]$state.ver) -replace '^[vV]', ''
-        if (-not $state.panel -or $reload -or ($installedVer -and $stateVer -ne $installedVer)) {
-          if ($state.panel -and -not $reload) {
-            $prelude = New-Prelude
-            Write-Log '面板版本较旧，重新注入'
-          }
+        if (-not $state.panel -or $reload) {
           Inject-Panel $p $prelude $bundleText
           Write-Log ('注入面板 ' + $p.url)
         }
@@ -609,7 +513,7 @@ try {
       }
     }
     if ($reload) { $bundleStamp = $stamp }
-    Start-Sleep -Milliseconds 800
+    Start-Sleep -Milliseconds 2500
   }
   Write-Log '浏览器已关闭，常驻结束'
 } catch {
