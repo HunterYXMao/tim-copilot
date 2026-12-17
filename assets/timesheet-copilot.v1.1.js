@@ -1,6 +1,6 @@
 void((() => {
     if (window.__bomSmartFill?.destroy) window.__bomSmartFill.destroy();
-    const APP_VERSION = "v1.4.0";
+    const APP_VERSION = "v1.4.1";
     const STORAGE_KEY = "bomCopilot.v1.1.lastInput";
     const dayFields = ["saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"];
     const dayByIndex = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -11,6 +11,7 @@ void((() => {
         locations: new Map(),
       },
       backup: null,
+      undoStack: [],
       weekSnapshots: new Map(),
       systemErrors: [],
       addedCount: 0,
@@ -124,6 +125,76 @@ void((() => {
         '"': "&quot;",
         "'": "&#39;",
       } [char]));
+    }
+
+    function ensureFlashStyle() {
+      if (document.getElementById("bom-flash-style")) return;
+      const style = document.createElement("style");
+      style.id = "bom-flash-style";
+      style.textContent = `
+        @keyframes bomFlashRow { 0% { background-color: rgba(8,127,116,.38); } 45% { background-color: rgba(8,127,116,.18); } 100% { background-color: transparent; } }
+        .bom-flash-row, .bom-flash-row td { animation: bomFlashRow 1.9s ease; }
+        @keyframes bomFlashWrap { 0% { box-shadow: 0 0 0 3px rgba(8,127,116,.55); } 60% { box-shadow: 0 0 0 8px rgba(8,127,116,.18); } 100% { box-shadow: 0 0 0 0 rgba(8,127,116,0); } }
+        .bom-flash-wrap { animation: bomFlashWrap 1.6s ease; }
+        @keyframes bomToastIn { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+        #bom-copilot-toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 0); z-index: 2147483646; max-width: min(560px, 90vw); padding: 10px 16px; border-radius: 12px; background: rgba(6,106,97,.96); color: #fff; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; box-shadow: 0 14px 34px rgba(16,24,40,.28); animation: bomToastIn .22s ease; pointer-events: none; }
+      `;
+      document.head.appendChild(style);
+    }
+
+    function showPageToast(text, ms = 4200) {
+      try {
+        ensureFlashStyle();
+        let toast = document.getElementById("bom-copilot-toast");
+        if (!toast) {
+          toast = document.createElement("div");
+          toast.id = "bom-copilot-toast";
+          document.body.appendChild(toast);
+        }
+        toast.textContent = String(text || "");
+        toast.style.display = "block";
+        clearTimeout(showPageToast.timer);
+        showPageToast.timer = setTimeout(() => {
+          if (toast) toast.style.display = "none";
+        }, ms);
+      } catch {}
+    }
+
+    function flashTimRows(rows) {
+      try {
+        const want = new Set(Array.isArray(rows) ? rows.filter(Boolean) : []);
+        if (!want.size) return false;
+        ensureFlashStyle();
+        const hits = [];
+        const seen = new Set();
+        document.querySelectorAll("#app *").forEach((el) => {
+          const vm = el.__vue__;
+          if (!vm || seen.has(vm)) return;
+          seen.add(vm);
+          const data = vm.$data || {};
+          const props = vm.$props || {};
+          const row = props.row && typeof props.row === "object" ? props.row : data.row && typeof data.row === "object" ? data.row : null;
+          if (row && want.has(row)) hits.push(el);
+        });
+        hits.slice(0, 80).forEach((el) => {
+          el.classList.remove("bom-flash-row");
+          void el.offsetWidth;
+          el.classList.add("bom-flash-row");
+          setTimeout(() => el.classList.remove("bom-flash-row"), 2100);
+        });
+        if (!hits.length) {
+          const table = document.querySelector("#app table");
+          if (table) {
+            table.classList.remove("bom-flash-wrap");
+            void table.offsetWidth;
+            table.classList.add("bom-flash-wrap");
+            setTimeout(() => table.classList.remove("bom-flash-wrap"), 1800);
+          }
+        }
+        return hits.length > 0;
+      } catch {
+        return false;
+      }
     }
 
     function assetUrl(fileName) {
@@ -272,9 +343,10 @@ void((() => {
     }
 
     function modelDefaults() {
-      const vm = findTimesheetVm();
-      const rows = vm.$data.tableData || [];
-      const oldRows = vm.$data.oldTableData || [];
+      let vm = null;
+      try { vm = findTimesheetVm(); } catch {}
+      const rows = (vm && vm.$data.tableData) || [];
+      const oldRows = (vm && vm.$data.oldTableData) || [];
       const source = rows.find((row) => row && (row.loc1 || row.loc2 || row.cityData)) || oldRows.find((row) => row && (row.loc1 || row.loc2 || row.cityData)) || {};
       return {
         loc1: normalizeLoc1(source.loc1 || "CHN"),
@@ -401,11 +473,15 @@ void((() => {
     }
 
     function pageWeekInfo() {
-      const vm = findTimesheetVm();
-      const header = vm.$data.timesheetHeader;
-      const headerText = String(typeof header === "string" ? header : (header && header.timesheetHeader) || "").trim();
-      const weekEnd = isoDate(headerText) || isoDate(vm.$data.currentWeekEnd) || isoDate(vm.$data.weekEnd);
-      return { weekEnd, label: headerText || weekEnd || "当前周" };
+      try {
+        const vm = findTimesheetVm();
+        const header = vm.$data.timesheetHeader;
+        const headerText = String(typeof header === "string" ? header : (header && header.timesheetHeader) || "").trim();
+        const weekEnd = isoDate(headerText) || isoDate(vm.$data.currentWeekEnd) || isoDate(vm.$data.weekEnd);
+        return { weekEnd, label: headerText || weekEnd || "当前周" };
+      } catch {
+        return { weekEnd: "", label: "当前周" };
+      }
     }
 
     function pageDescriptionRule() {
@@ -486,11 +562,22 @@ void((() => {
       return [item.timeType, item.type, String(item.engCode || "").trim(), String(item.activity || "").trim(), String(item.description || "").trim(), ].join("|");
     }
 
+    function normDesc(value) {
+      return String(value == null ? "" : value).normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+    }
+
+    function pushUndoSnapshot(table) {
+      if (!Array.isArray(table)) return;
+      state.undoStack.push(table.map((row) => ({ ...row })));
+      if (state.undoStack.length > 20) state.undoStack.shift();
+      state.backup = state.undoStack[state.undoStack.length - 1];
+    }
+
     function round1(value) {
       return Math.round(value * 10) / 10;
     }
 
-    function buildPlan(text) {
+    function buildPlan(text, descTransform) {
       const dated = parseDatedSheet(text);
       if (dated.length) {
         const weekMap = new Map();
@@ -498,6 +585,7 @@ void((() => {
           if (!weekMap.has(item.weekEnd)) weekMap.set(item.weekEnd, new Map());
           const group = weekMap.get(item.weekEnd);
           const key = planKey(item);
+          const rawDescription = String(item.description || "");
           if (!group.has(key)) {
             group.set(key, {
               timeType: item.timeType,
@@ -505,7 +593,8 @@ void((() => {
               type: item.type,
               engCode: item.engCode,
               activity: item.activity,
-              description: item.description,
+              description: rawDescription,
+              descriptionFrom: "",
               loc1: item.loc1,
               loc2: item.loc2,
               weekEnd: item.weekEnd,
@@ -523,7 +612,17 @@ void((() => {
             const netByDay = Object.fromEntries(dayFields.map((day) => [day, round1(item.netByDay[day] || 0)]));
             const plus = round1(dayFields.reduce((sum, day) => sum + Math.max(0, netByDay[day]), 0));
             const minus = round1(dayFields.reduce((sum, day) => sum + Math.min(0, netByDay[day]), 0));
-            return { ...item, netByDay, plus, minus, total: round1(plus + minus) };
+            const total = round1(plus + minus);
+            const changed = descTransform ? descTransform(item.description, { total }) : null;
+            return {
+              ...item,
+              description: changed && changed.description != null ? changed.description : item.description,
+              descriptionFrom: changed && changed.from ? changed.from : "",
+              netByDay,
+              plus,
+              minus,
+              total,
+            };
           }).filter((item) => dayFields.some((day) => Math.abs(item.netByDay[day]) >= 0.05));
           const plus = round1(items.reduce((sum, item) => sum + item.plus, 0));
           const minus = round1(items.reduce((sum, item) => sum + item.minus, 0));
@@ -537,7 +636,7 @@ void((() => {
           };
         }).filter((week) => week.items.length);
         weeks.sort((a, b) => String(a.weekEnd).localeCompare(String(b.weekEnd)));
-        if (!weeks.length) throw new Error("识别到日期和小时列，但按字段净额后没有要处理的工时（成对的 Transfer In/Out 已相互抵消）。");
+        if (!weeks.length) throw new Error("识别到日期和小时列，但把转入/转出成对抵消后，没有剩下要处理的工时。");
         return {
           mode: "target",
           weeks
@@ -596,6 +695,29 @@ void((() => {
       return { row: candidates[0], ambiguous: true };
     }
 
+    function pairDescRow(rows, item) {
+      const eng = String(item.engCode || "").trim();
+      const act = String(item.activity || "").trim();
+      const target = normDesc(item.description);
+      let pool = rows.filter((row) => row && !isBlankRow(row) && String(row.engCode || "").trim() === eng && String(row.activity || "").trim() === act);
+      if (!pool.length) return { row: null, ambiguous: false };
+      const sameType = pool.filter((row) => String(row.timeType || "") === String(item.timeType || ""));
+      if (sameType.length) pool = sameType;
+      const from = normDesc(item.descriptionFrom);
+      if (from) {
+        const hits = pool.filter((row) => normDesc(row.description) === from);
+        if (hits.length === 1) return { row: hits[0], ambiguous: false };
+        if (hits.length > 1) return { row: hits[0], ambiguous: true };
+      }
+      if (target) {
+        const exact = pool.filter((row) => normDesc(row.description) === target);
+        if (exact.length === 1) return { row: exact[0], ambiguous: false, already: true };
+        if (exact.length > 1) return { row: exact[0], ambiguous: true, already: true };
+      }
+      if (pool.length === 1) return { row: pool[0], ambiguous: false };
+      return { row: pool[0], ambiguous: true };
+    }
+
     function rememberWeekSnapshot(rows) {
       try {
         if (!Array.isArray(rows)) return;
@@ -634,6 +756,7 @@ void((() => {
       if (vm.$set) vm.$set(vm.$data, "tableData", restored);
       else vm.$data.tableData = restored;
       state.backup = null;
+      state.undoStack = [];
       state.addedCount = 0;
       refreshSummary();
       return {
@@ -801,7 +924,10 @@ void((() => {
       const shortfalls = [];
       const misses = [];
       const newEntries = [];
+      const descChanges = [];
+      const descConflicts = [];
       if (week.mode === "delta" || week.mode === "target") {
+        const descTouched = new Map();
         week.items.forEach((item) => {
           const netByDay = item.netByDay || item.dayDeltas || {};
           const base = {
@@ -812,13 +938,13 @@ void((() => {
             description: item.description,
           };
           const desired = Object.assign({}, base, item.override || {});
-          const fieldsChanged = ["timeType", "type", "engCode", "activity", "description"].some((field) => String(desired[field] == null ? "" : desired[field]).trim() !== String(base[field] == null ? "" : base[field]).trim());
+          const structuralChanged = ["timeType", "type", "engCode", "activity"].some((field) => String(desired[field] == null ? "" : desired[field]).trim() !== String(base[field] == null ? "" : base[field]).trim());
           const dayNets = dayFields.map((day) => [day, round1(netByDay[day] || 0)]).filter(([, net]) => Math.abs(net) >= 0.05);
           if (!dayNets.length) return;
           const positives = dayFields.filter((day) => (netByDay[day] || 0) > 0.049);
-          const foundOld = findRowForPlan(table, base);
-          if (foundOld.row && foundOld.ambiguous) ambiguous.push(item);
-          if (fieldsChanged) {
+          if (structuralChanged) {
+            const foundOld = findRowForPlan(table, base);
+            if (foundOld.row && foundOld.ambiguous) ambiguous.push(item);
             const foundNew = findRowForPlan(table, desired);
             if (foundNew.row && foundNew.row !== foundOld.row && foundNew.ambiguous) ambiguous.push(item);
             dayNets.forEach(([day, net]) => {
@@ -878,14 +1004,40 @@ void((() => {
             if (!foundOld.row && !foundNew.row && !positives.length) misses.push(item);
             return;
           }
-          if (!foundOld.row) {
+          const pair = pairDescRow(table, Object.assign({}, item, {
+            description: desired.description
+          }));
+          const row = pair.row;
+          if (row && pair.ambiguous) ambiguous.push(item);
+          if (row) {
+            const targetDesc = String(desired.description == null ? "" : desired.description).trim();
+            const currentDesc = String(row.description == null ? "" : row.description);
+            if (normDesc(currentDesc) !== normDesc(targetDesc)) {
+              const claimed = descTouched.get(row);
+              if (claimed === undefined) {
+                if (!pair.ambiguous) {
+                  descTouched.set(row, targetDesc);
+                  descChanges.push({
+                    row,
+                    from: currentDesc,
+                    to: String(desired.description == null ? "" : desired.description),
+                    engCode: desired.engCode,
+                    activity: desired.activity
+                  });
+                }
+              } else if (normDesc(claimed) !== normDesc(targetDesc)) {
+                descConflicts.push(item);
+              }
+            }
+          }
+          if (!row) {
             if (positives.length) {
               newEntries.push({
-                timeType: base.timeType,
-                type: base.type,
-                engCode: base.engCode,
-                activity: base.activity,
-                description: base.description,
+                timeType: desired.timeType,
+                type: desired.type,
+                engCode: desired.engCode,
+                activity: desired.activity,
+                description: desired.description,
                 loc1: item.loc1,
                 loc2: item.loc2,
                 hoursByDay: Object.fromEntries(dayFields.map((day) => [day, Math.max(0, netByDay[day] || 0)])),
@@ -896,7 +1048,8 @@ void((() => {
             return;
           }
           dayNets.forEach(([day, net]) => {
-            const from = parseNumber(foundOld.row[day]);
+            const from = parseNumber(row[day]);
+            if (Math.abs(from - net) < 0.05) return;
             let to;
             if (net > 0) {
               to = round1(net);
@@ -915,12 +1068,12 @@ void((() => {
             }
             if (Math.abs(to - from) < 0.05) return;
             changes.push({
-              row: foundOld.row,
+              row,
               day,
               from,
               to,
-              engCode: base.engCode,
-              activity: base.activity
+              engCode: desired.engCode,
+              activity: desired.activity
             });
           });
         });
@@ -947,13 +1100,15 @@ void((() => {
           });
         });
       }
-      if (!changes.length && !newEntries.length) {
+      if (!changes.length && !newEntries.length && !descChanges.length) {
         return {
           noop: true,
           preflight,
           week,
           changes,
           newEntries,
+          descChanges,
+          descConflicts,
           ambiguous,
           shortfalls,
           misses,
@@ -976,6 +1131,8 @@ void((() => {
           week,
           changes,
           newEntries,
+          descChanges,
+          descConflicts,
           ambiguous,
           shortfalls,
           misses,
@@ -986,6 +1143,7 @@ void((() => {
         week: week.weekEnd,
         mode: week.mode,
         changes: changes.map((change) => [change.engCode, change.activity, change.day, change.from, change.to]),
+        desc: descChanges.map((change) => [change.engCode, change.activity, change.from, change.to]),
         added: newEntries.length,
       });      if (!options.confirm || options.confirm !== signature) {
         return {
@@ -994,6 +1152,8 @@ void((() => {
           week,
           changes,
           newEntries,
+          descChanges,
+          descConflicts,
           ambiguous,
           shortfalls,
           misses,
@@ -1001,10 +1161,12 @@ void((() => {
         };
       }
       rememberWeekSnapshot(table);
-      state.backup = table.map((row) => ({
-        ...row
-      }));
+      pushUndoSnapshot(table);
       state.addedCount = newEntries.length;
+      descChanges.forEach((change) => {
+        if (vm.$set) vm.$set(change.row, "description", change.to);
+        else change.row.description = change.to;
+      });
       changes.forEach((change) => {
         change.row[change.day] = change.to ? String(change.to.toFixed(1)) : "";
         change.row.total = null;
@@ -1047,6 +1209,8 @@ void((() => {
       return {
         applied: true,
         changes: changes.length,
+        descChanged: descChanges.length,
+        descConflicts: descConflicts.length,
         added: builtRows.length,
         cleared: clearedRows.length,
         clearedRows,
@@ -1056,6 +1220,12 @@ void((() => {
         week,
         beforeTotal,
         expectedTotal,
+        descChangeCells: descChanges.map((change) => ({
+          row: change.row,
+          to: change.to,
+          engCode: change.engCode,
+          activity: change.activity,
+        })),
         changeCells: changes.map((change) => ({
           row: change.row,
           day: change.day,
@@ -1719,9 +1889,7 @@ void((() => {
       }
       const table = vm.$data.tableData;
       rememberWeekSnapshot(table);
-      state.backup = table.map((row) => ({
-        ...row
-      }));
+      pushUndoSnapshot(table);
       state.addedCount = rows.length;
       const blanks = table.filter(isBlankRow);
       let reused = 0;
@@ -1838,7 +2006,7 @@ void((() => {
         else vm.$data.tableData = [];
       }
       rememberWeekSnapshot(vm.$data.tableData);
-      state.backup = vm.$data.tableData.slice();
+      pushUndoSnapshot(vm.$data.tableData);
       state.addedCount = rows.length;
       rows.forEach((row) => vm.$data.tableData.push(row));
       vm.$data.tableData.forEach((row, index) => {
@@ -1854,11 +2022,12 @@ void((() => {
 
     function undo() {
       const vm = findTimesheetVm();
-      if (!state.backup) throw new Error("No backup to restore.");
-      if (vm.$set) vm.$set(vm.$data, "tableData", state.backup.slice());
-      else vm.$data.tableData = state.backup.slice();
-      const restored = state.backup.length;
-      state.backup = null;
+      const rows = state.undoStack.length ? state.undoStack.pop() : state.backup;
+      if (!rows) throw new Error("No backup to restore.");
+      if (vm.$set) vm.$set(vm.$data, "tableData", rows.slice());
+      else vm.$data.tableData = rows.slice();
+      const restored = rows.length;
+      state.backup = state.undoStack.length ? state.undoStack[state.undoStack.length - 1] : null;
       state.addedCount = 0;
       refreshSummary();
       return {
@@ -2078,22 +2247,36 @@ void((() => {
       const explainLines = [
         "使用说明",
         "下拉选项来自「下载模板当天」你的 TIM 清单。新增项目/活动后，旧模板下拉里可能没有，可以直接手动输入（会提示），粘贴回面板时会按 TIM 实时清单核对并纠正。",
-        "面板的「+」按钮支持批量添加项目：粘贴编号，一次加入 TIM 项目清单。",
+        "批量添加项目：面板右上角 ⋯ →「批量加项目」，粘贴编号，一次加入 TIM 项目清单。",
         "Timesheet 表每行一项；填完复制整片区域，粘贴回面板，核对字段后再应用。",
+        "宽表流水 表一行一笔流水（日期 + 小时，正负都行）；适合按通知批量改历史周的描述/工时，粘贴后面板会按周汇总排队。",
+        "改历史周：粘贴宽表流水 → 设置描述规则 → ⋯ →「批量修改工时」→「一键开始处理」，逐周自动填入；每周请自己在 TIM 点保存，工具检测到保存后自动去下一周。",
         "工具只改 TIM 页面，不保存也不提交；保存请自己在 TIM 里点。扣到 0 小时的行 TIM 不接受，工具会自动清除。",
+        "让同事更新：面板右上角 ⋯ →「检查更新」，会在后台自动更新到最新版；使用教程也在同一个菜单里。",
       ];
       const explainRows = explainLines.map((text, index) => `<row r="${index + 1}">${inline(`A${index + 1}`, text)}</row>`).join("");
       const sheet3 = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="110" customWidth="1"/></cols><sheetData>${explainRows}</sheetData></worksheet>`;
+      const wideHeader = ["Time Type", "Type", "EngCode", "Activity", "Description", "TransactionDate", "ChargeHours", "TransactionCycleDate"];
+      const wideRows = [`<row r="1">${wideHeader.map((text, index) => inline(`${xlsxCol(index)}1`, text)).join("")}</row>`];
+      const wideMax = 301;
+      for (let r = 2; r <= wideMax; r += 1) wideRows.push(`<row r="${r}"></row>`);
+      const wideValidations = [];
+      const addWideValidation = (sqref, formula) => wideValidations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" errorStyle="warning" errorTitle="下拉里没有？" error="下拉选项是下载当天的清单。可以直接手动输入，粘贴回面板时会按 TIM 实时清单核对并纠正。" sqref="${sqref}"><formula1>${xlsxEsc(formula)}</formula1></dataValidation>`);
+      addWideValidation(`A2:A${wideMax}`, "TTList");
+      addWideValidation(`B2:B${wideMax}`, "TypeList");
+      if (data.engByType.P.length || data.engByType.C.length || data.engByType.N.length) addWideValidation(`C2:C${wideMax}`, 'INDIRECT("ENG_"&$B2)');
+      const sheet4 = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="5" max="5" width="46" customWidth="1"/><col min="6" max="8" width="16" customWidth="1"/></cols><sheetData>${wideRows.join("")}</sheetData><dataValidations count="${wideValidations.length}">${wideValidations.join("")}</dataValidations></worksheet>`;
       const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Timesheet" sheetId="1" r:id="rId1"/><sheet name="Lists" sheetId="2" state="hidden" r:id="rId2"/><sheet name="说明" sheetId="3" r:id="rId4"/></sheets><definedNames>${definedNames}</definedNames></workbook>`;
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Timesheet" sheetId="1" r:id="rId1"/><sheet name="宽表流水" sheetId="4" r:id="rId5"/><sheet name="Lists" sheetId="2" state="hidden" r:id="rId2"/><sheet name="说明" sheetId="3" r:id="rId4"/></sheets><definedNames>${definedNames}</definedNames></workbook>`;
       const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>`;
       return zipStore([
         {
           name: "[Content_Types].xml",
           data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
         },
         {
           name: "_rels/.rels",
@@ -2107,7 +2290,7 @@ void((() => {
         {
           name: "xl/_rels/workbook.xml.rels",
           data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/></Relationships>`,
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/></Relationships>`,
         },
         {
           name: "xl/worksheets/sheet1.xml",
@@ -2120,6 +2303,10 @@ void((() => {
         {
           name: "xl/worksheets/sheet3.xml",
           data: sheet3,
+        },
+        {
+          name: "xl/worksheets/sheet4.xml",
+          data: sheet4,
         },
         {
           name: "xl/styles.xml",
@@ -2312,13 +2499,17 @@ void((() => {
       const style = document.createElement("style");
       style.textContent = `
       #bom-smart-fill-panel .poc-check {
-        margin: 0 18px 12px;
-        padding: 9px 10px 8px;
+        margin: 0 16px 10px;
+        padding: 8px 10px;
         border: 1px solid rgba(0, 0, 0, .08);
         border-radius: 10px;
         background: #fbfbfb;
       }
-      #bom-smart-fill-panel .poc-head { display: flex; align-items: center; gap: 6px; min-height: 22px; line-height: 20px; }
+      #bom-smart-fill-panel .poc-check.collapsed { padding: 6px 10px; }
+      #bom-smart-fill-panel .poc-check.collapsed .poc-body { display: none; }
+      #bom-smart-fill-panel .poc-head { display: flex; align-items: center; gap: 6px; min-height: 22px; line-height: 20px; cursor: pointer; }
+      #bom-smart-fill-panel .poc-caret { margin-left: auto; color: rgba(0, 0, 0, .32); font-size: 10px; line-height: 1; transition: transform .15s ease; }
+      #bom-smart-fill-panel .poc-check:not(.collapsed) .poc-caret { transform: rotate(90deg); }
       #bom-smart-fill-panel .poc-title { font-size: 12px; font-weight: 600; line-height: 20px; color: rgba(0, 0, 0, .78); }
       #bom-smart-fill-panel .poc-poc {
         display: inline-flex;
@@ -2342,7 +2533,7 @@ void((() => {
         align-items: center;
         justify-content: center;
         box-sizing: border-box;
-        margin-left: auto;
+        margin-left: 4px;
         height: 20px;
         min-height: 20px;
         padding: 0 8px;
@@ -2404,20 +2595,28 @@ void((() => {
       root.appendChild(style);
 
       const box = document.createElement("div");
-      box.className = "poc-check";
+      box.className = "poc-check collapsed";
       box.innerHTML = `
       <div class="poc-head">
         <span class="poc-title">描述检查</span>
         <span class="poc-poc">POC</span>
         <span class="poc-state" hidden></span>
+        <span class="poc-caret" aria-hidden="true">▸</span>
         <button class="poc-run" type="button" data-action="check">检查</button>
       </div>
-      <div class="poc-summary" hidden></div>
-      <div class="poc-note">本功能暂处于 POC 阶段，当前仅校验描述文本，暂不检验 SG 单号等；结果仅供参考，不阻断填写流程。</div>
-      <button class="poc-toggle" type="button" hidden>查看问题行</button>
-      <div class="poc-details" hidden></div>
+      <div class="poc-body">
+        <div class="poc-summary" hidden></div>
+        <div class="poc-note">本功能暂处于 POC 阶段，当前仅校验描述文本，暂不检验 SG 单号等；结果仅供参考，不阻断填写流程。</div>
+        <button class="poc-toggle" type="button" hidden>查看问题行</button>
+        <div class="poc-details" hidden></div>
+      </div>
     `;
       tools.after(box);
+
+      box.querySelector(".poc-head").addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
+        box.classList.toggle("collapsed");
+      });
 
       const state = box.querySelector(".poc-state");
       state.hidden = true;
@@ -2501,6 +2700,7 @@ void((() => {
       }
 
       function run() {
+        box.classList.remove("collapsed");
         try {
           state.textContent = "检查中";
           const vm = findTimesheetVm();
@@ -2527,9 +2727,29 @@ void((() => {
       root.id = "bom-smart-fill-panel";
       const logoSrc = "data:image/gif;base64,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TqFK3drx5wKmWMM+Lcq1rEWgB4SKFavVrNuHA5SCXbu27du7B6lapct3LN6/A73O7cvXLmCzQJcyIMzY8OGocfcynuz4sU29gydTJmu55s+gVzWL9tuZZgEFaUOPFl25tMrImVePbu16atXYslfTrg3yM+7csnfz5nhaMvDjWTkP9whbNXLkwpdPxOz8+fPo0h36Vmu9O1bs2RUm/zXuvTz48AWbl18f9jz6n+TZs3e/fLv8++2Voy84/jf+9fR1Rt1/BH6nX3aCVVcgfgHihRZ3C/63GAIINGhWfwpG2B0DFKb1wAIKFECAdANquF6HByQAYgEFHOiabxmauBqHaR0AYgMtusjbgzHK2NeECHi4IgE61idXjz6KxWGQKQ5ZJIK3IZmkUx2qqACOAzwZXoJT8rWkkCESuV9DiUHY5YRpWcmilmMGJleXTtHYpANYstlmYFH6CCSYItp5J0HbLRbhl02G6eefBp2WWoQo3pgjohaphx+hHxoKKUYlrodmoX1eqlGg5clpI52PerpRcf6thmKlnZra1ZuCyv9GqJpEHuoqXAXEJ1qjV5Z660f2iUapk7+ShOFkKNKaZbFTHfkjk6PWyexJ8P22KrHTohSsALM6aWu2GmFIaa9igstSc3yWa65LBSyQQAIPhOjrujD9BIG69Oar77789uvvvwAHLPDABBds8MEIJ6zwwgw37PDDEEcs8cQUV7zVALVmqfHGHHfs8cca4ysQxiCXHPK3eWVssscij1RAADDHLPPMNNdsM80GGDTAzTzPbADKBBHQ89ABjHjSy0QnrbTRBBmg9M1MU+T00zgDTRHSVGdddXpTaw3zzxUJ7XXMUZeE9dhelw2A2Gir/VDXXoON0tloZy13YHBrfTdEbI//7bbLdaOdM3+B/63QAHnbvRLdgVOtX+JU791Q315bfVbjY0u+c92G5wX5052LxDjmSydat+TinW755aTrrRzidReg3eelszR660SrTbnWbO4e+eqs457167QnLftCsKMNfPDCPz140IE/6fvTx7d0e/M9q1080c97LvjyzGOftObRJzR97eyKn7Xa14+PUPJxgx+++kNrvv3QB7afe0z6Z7/y/yczyPncxzXByaR/PJOfQu6XvYIgMIEHVN5UTgcoBt6sejB5oM0UuEDODcSCNkOd9SQ4FRDWDGyb85tpSFiSAe7PhFubiQZrxsHDwdBnLhxa6FQyQ5rVMHWCM2BN/3o4sx92kH43M+L8nqbE9yHRZjtcHAtPcsPAiTCDUzQJ/J5YtJ4QUWYECKMYx0jGMpbxUDls3RWxyEWeRRFvbWziRb4ovDcOJI2N655N6Ig7O34QiWvkXxvdKJEUis+PUhwkFCfCR+7JESONJB0iR1bFpE2Sh4pc5ETwqDipRBJzlwTAFkn3yIx8snGhXJvwMHiUUxbOIpUMYSlNmcmapVKUrbtlSlzpQYtwsmeBHGItaabLUaYNMcOcmS5VSUFkJpNsmIolzGZ5KsGx6JrYzKY2s2mAZTLTa6zcSiOp2RBDru8t47xJ29CZxZeYk2re3GU7XfJO0LFzbORkSD3RV9SWdM5kn5a8Z+XUqUK3+NMn6zToPFsC0P0pFJ8EPeZDB/rPhDozbQDM6MfgYtF+Cs4AIA2pSEdK0pKaNJiB6ShXeIk9lI5MpeJ8piO1A1NPyrR+dmqoDgV6U1nStKAX7ekJc1rTqLC0eS7FJVA9KlSflrOorWyqU/UJVaMcVXhJ1WkDJypVmWW1ql7sagyputSVitVnRC1rTM8as6+q1aZs/VpaJRrUs7qVrmWRJhfnqrVwSgVjZgysYAdL2MKGMaeGFWw+LcbYxjr2sZCNrGQn66mAAAAh+QQJCAAAACwAAAAApgCqAIP////+23X+5I75+PX25bHy6tD/4Xnv7OTs3a3/9NcAAAAAAAAAAAAAAAAAAAAAAAAI/wABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJsybNAQkSDLDJU+aAAwgEBBCws6fRlQMICDAQoCnRo1BLDiiwtKnVoUWjauU4VenVr0+3ir14wOvXs2HHqn2YtOrZt2nXyj04VYDQt3ixzt07sOvdvHnj8h1b1i1gwIIHQ23L9LBjvYoXU/372HHiyD4LBK3M2WlWzD6VNu7M+TJolXVHk+5s+rTUyatje3adcupm2bhb0+7IGLdvyLtBpv5NXHdwinUpE/dt/DjbAqKXSwfuHHn06dObV6dLVTV26dq3C/9M/r38bPEKf143Xz588N7s47s/PTy+ferb/d7fj/94Yf4AzicXfACaZ4AABBBQwAGfuVZfgdMdiKCCDFanH4TLHZjgggM0eByBGK4mIYUdotfXeiFWNiKJJhZEXoqOGaAhiR62eCGMeM1YQAEltpgQiDgGsCKHPjIEZIp2bchjjUUa9GKKI3LIZJPcBeXdfkNWSGVER8anI4NTbpled1hOuKOWYk70ZHlZhplmQ35dWZyZS76ZUZeyRVmnnRo9iFubfPIG259mghmoR+oZxpmePR76EZ5vAeqoSH7m9WWjk4a05lmMupkpVyg21aann4Kq3KWklipoVZKqutJkSRKR6SpMOBk666245qrrrrz26uuvwAYr7LDEFmvsscgmq+yyzDbr7LPQRivttNRWa+212Gar7bbcduvtt+CGK+645JZr7rnopqvuuuy26+678MYr77z01mvvvfjmq+++/Pbr778AByzwwAQXbPDBCCes8MIMN+zwwxBHLPHEFFds8cUYZ6zxxhx37PHHIIcscpMBAQAh+QQJCAAAACwAAAAApgCqAIL/////7r/5+PH/8sz/8L327tf07+AAAAAI/wABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJsyZNATgF2Nw5U4CBAQEG6ORJdCXOAQQIBAg6tKjTkUeTLp0q9KlVj0eRTt3K9KpXjAIGaOXKterXsxCjKiVL1izatwizrmXL1i3cu3Ln0q3b9C5atXsDL7Xr1ypgwYgJF+YpF7HjwX0X18RZAKnex4IVS4Z5GDNmzZuNhpXquXTX0C0bm14NGrVIypZXyz7tumTn2awj18Y6+jLu3Ls/qv5NvHXwiQIqkybO3Phxh1GZS9/q/HnC29OlV7dOcHj279u5J/+P/b08ZO4KsZsHrxu9+vXlw2/2Dr++/MLv65dPev9tfv3MJUWAWELhdBx9ABInIIE5tYdaXgkGOKBYDaIn0H8RIrYghTlZOBCGGbK1YYEGethdWGOFqOGEJDroIWzLqUjWiBWaeF1vMnJFY4c2LgRiffyJVQCPPTKEIIA7llhkQzBmmKSLS95IHpAsDklklGnhuN6TWFZ05G9cdnnReL7hFuQAVioppkU+TTlbmGtm9ONecMap0ZeCnZkmlHZ6qZxndfbZUZsx0hWooLy5OSOLDfKJqJwolnnooyFFutWklL7Wm4AT7pmpSmoxeuWnKaHIoZqkulRjqqy26uqrsMaDKuustNZq66245qrrrrz26uuvwAYr7LDEFmvsscgmq+yyzDbr7LPQRivttNRWa+212Gar7bbcduvtt+CGK+645JZr7rnopqvuuuy26+678MYr77z01mvvvfjmq+++/Pbr778AByzwwAQXbPDBCCes8MIMN+zwwxBHLPHEFFds8cU9BgQAIfkECQgAAAAsAAAAAKYAqgCB////AAAAAAAAAAAACP8AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodSrSo0aNIkypdyrSp06dQo0qdSrWq1atYs2rdyrWr169gw4odS7as2bNo06pdy7at27dw48qdS7eu3bt48+rdy7ev37+AAwseTLiw4cOIEytezLix48eQI0ueTLmy5cuYM2vezLmz58+gQ4seTbq06dOoU6tezbq169ewY8ueTbu27du4c+vezbu379/AgwsfTry48ePIkytfzry58+fQo0ufTr269evYs2vfzr279+/gw4sPH0++vPnz6NOrX8++fcSAADs=";
       const logoHtml = logoSrc ? `<img src="${escapeHtml(logoSrc)}" alt="EY">` : "<span>EY</span>";
-      root.innerHTML = `      <style>        #bom-smart-fill-panel {          position: fixed;          right: 18px;          bottom: 18px;          z-index: 2147483647;          width: min(438px, calc(100vw - 32px));          height: min(720px, calc(100vh - 32px));          min-width: 360px;          min-height: min(520px, calc(100vh - 32px));          max-width: calc(100vw - 32px);          max-height: min(760px, calc(100vh - 32px));          background: #fff;          border: 1px solid rgba(0, 0, 0, .08);          border-radius: 18px;          box-shadow: 0 20px 54px rgba(16, 24, 40, .16);          color: rgba(0, 0, 0, .82);          font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;          display: grid;          grid-template-rows: auto auto auto minmax(180px, 1fr) auto;          overflow: hidden;          resize: both;        }        #bom-smart-fill-panel .head {          display: flex;          align-items: flex-start;          gap: 12px;          padding: 18px 18px 14px;          cursor: move;          user-select: none;        }        #bom-smart-fill-panel .brand-logo {          width: 38px;          height: 38px;          border-radius: 10px;          background: #fff4e6;          display: flex;          align-items: center;          justify-content: center;          flex: 0 0 auto;          overflow: hidden;          border: .5px solid rgba(230, 126, 34, .16);        }        #bom-smart-fill-panel .brand-logo img {          width: 82%;          height: 82%;          object-fit: contain;          display: block;        }        #bom-smart-fill-panel .brand-logo span {          color: #2e2e38;          font-weight: 800;          font-size: 12px;        }        #bom-smart-fill-panel .title { flex: 1; min-width: 0; display: grid; gap: 2px; }        #bom-smart-fill-panel .title strong { font-size: 16px; font-weight: 600; line-height: 1.25; }        #bom-smart-fill-panel .title span { font-size: 12px; line-height: 1.45; color: rgba(0, 0, 0, .54); }        #bom-smart-fill-panel .close-btn {          width: 30px;          height: 30px;          border: 0;          border-radius: 10px;          background: rgba(0, 0, 0, .04);          color: rgba(0, 0, 0, .52);          font-size: 18px;          line-height: 1;        }        #bom-smart-fill-panel textarea {          display: none;        }        #bom-smart-fill-panel .tools {          position: relative;          display: flex;          gap: 10px;          padding: 0 18px 14px;        }        #bom-smart-fill-panel button {          min-height: 34px;          border: 1px solid rgba(0, 0, 0, .11);          background: #f7f7f7;          border-radius: 10px;          color: rgba(0, 0, 0, .82);          cursor: pointer;          font: inherit;          transition: transform .12s ease, background .12s ease, opacity .12s ease;        }        #bom-smart-fill-panel button:active { transform: scale(.98); }        #bom-smart-fill-panel button:disabled { cursor: default; opacity: .72; transform: none; }        #bom-smart-fill-panel .secondary-btn {          flex: 1;          height: 34px;          display: flex;          align-items: center;          justify-content: center;          gap: 7px;          font-size: 12px;          font-weight: 600;          line-height: 1;          white-space: nowrap;        }        #bom-smart-fill-panel .action-icon {          width: 18px;          height: 18px;          border-radius: 5px;          display: inline-flex;          align-items: center;          justify-content: center;          flex: 0 0 auto;        }        #bom-smart-fill-panel .excel-icon,        #bom-smart-fill-panel .data-icon { color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .icon-btn {          width: 34px;          flex: 0 0 34px;          display: flex;          align-items: center;          justify-content: center;          color: rgba(0, 0, 0, .52);        }        #bom-smart-fill-panel .paste-wrap { padding: 0 18px 16px; }        #bom-smart-fill-panel .week-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 18px 12px; }        #bom-smart-fill-panel .week-bar[hidden] { display: none; }        #bom-smart-fill-panel .week-info { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 3px 9px; border-radius: 8px; background: #f2f4f7; color: rgba(0, 0, 0, .55); font-size: 11px; white-space: nowrap; }        #bom-smart-fill-panel .week-info b { color: rgba(0, 0, 0, .78); font-weight: 600; }        #bom-smart-fill-panel .week-chip { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; min-height: 30px; padding: 4px 9px; border-radius: 8px; border: 1px solid rgba(0, 0, 0, .1); background: #fff; color: rgba(0, 0, 0, .7); font-size: 11px; line-height: 1.2; cursor: pointer; }        #bom-smart-fill-panel .week-chip small { color: rgba(0, 0, 0, .42); font-size: 10px; }        #bom-smart-fill-panel .week-chip.active { border-color: #087f74; background: #f0fdfa; color: #066a61; }        #bom-smart-fill-panel .week-chip.page::after { content: "当前页"; margin-left: 4px; padding: 0 4px; border-radius: 4px; background: #087f74; color: #fff; font-size: 9px; line-height: 13px; }        #bom-smart-fill-panel .week-chip.negative { border-color: rgba(180, 35, 24, .25); background: #fff6f5; }        #bom-smart-fill-panel .paste-zone {          width: 100%;          min-height: 100px;          border: 1.5px dashed rgba(0, 0, 0, .16);          border-radius: 14px;          padding: 18px 14px;          background: #fbfbfb;          color: rgba(0, 0, 0, .82);          outline: none;          display: flex;          flex-direction: column;          align-items: center;          justify-content: center;          gap: 6px;          text-align: center;          transition: background .15s ease, border-color .15s ease, transform .15s ease;        }        #bom-smart-fill-panel .paste-zone:focus,        #bom-smart-fill-panel .paste-zone--active {          background: rgba(243, 160, 76, .08);          border-color: #e58522;        }        #bom-smart-fill-panel .paste-zone .paste-icon {          width: 30px;          height: 30px;          border-radius: 9px;          background: transparent;          color: rgba(0, 0, 0, .46);          display: inline-flex;          align-items: center;          justify-content: center;        }        #bom-smart-fill-panel .paste-zone strong {          color: rgba(0, 0, 0, .84);          font-size: 13px;          font-weight: 600;        }        #bom-smart-fill-panel .paste-zone span {          color: rgba(0, 0, 0, .42);          font-size: 11px;        }        #bom-smart-fill-panel .paste-zone.has-data {          min-height: 64px;          padding: 14px 12px;        }        #bom-smart-fill-panel .paste-zone.has-data strong {          font-size: 13px;        }        #bom-smart-fill-panel .paste-zone.has-data > span:not(.paste-icon) {          display: none;        }        #bom-smart-fill-panel .paste-zone.has-data .paste-icon {          width: 26px;          height: 26px;          color: #37b63b;        }        #bom-smart-fill-panel textarea {          outline: none;        }        #bom-smart-fill-panel .preview-shell { min-height: 0; padding: 0 18px 12px; overflow: hidden; display: flex; flex-direction: column; }        #bom-smart-fill-panel .preview-meta { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }        #bom-smart-fill-panel .status-badge { display: flex; align-items: center; gap: 6px; color: rgba(0, 0, 0, .52); font-size: 12px; min-height: 18px; }        #bom-smart-fill-panel .status-badge b { color: rgba(0, 0, 0, .82); font-weight: 600; }        #bom-smart-fill-panel .read-dot { width: 18px; height: 18px; border-radius: 999px; background: rgba(55, 182, 59, .18); color: #37b63b; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1; }        #bom-smart-fill-panel .status-badge--pop { animation: bomBadgePop .28s ease; }        #bom-smart-fill-panel .preview-label { color: rgba(0, 0, 0, .36); font-size: 11px; }        #bom-smart-fill-panel .preview { min-height: 180px; flex: 1 1 auto; overflow: hidden; display: flex; flex-direction: column; background: #fff; border: .5px solid rgba(0, 0, 0, .08); border-radius: 10px; }        #bom-smart-fill-panel .empty { color: rgba(0, 0, 0, .42); padding: 16px; font-size: 12px; }        #bom-smart-fill-panel .summary { flex: 0 0 auto; padding: 9px 10px 8px; border-bottom: .5px solid rgba(0, 0, 0, .06); background: #f8fafc; }        #bom-smart-fill-panel .summary-title { margin-bottom: 6px; color: rgba(0, 0, 0, .58); font-size: 10.5px; font-weight: 600; }        #bom-smart-fill-panel .summary-equation { display: grid; grid-template-columns: minmax(48px, 1.1fr) 8px minmax(44px, 1fr) 8px minmax(40px, .9fr) 8px minmax(38px, .85fr) 8px minmax(38px, .85fr) 8px minmax(38px, .85fr); gap: 2px; align-items: stretch; }        #bom-smart-fill-panel .summary-card { min-width: 0; min-height: 34px; padding: 5px 6px; border: .5px solid rgba(0, 0, 0, .08); border-radius: 7px; background: #fff; }        #bom-smart-fill-panel .summary-card--total { border-color: rgba(8, 127, 116, .24); background: #f0fdfa; }        #bom-smart-fill-panel .summary-card span { display: block; color: rgba(0, 0, 0, .46); font-size: 9.5px; line-height: 1.15; }        #bom-smart-fill-panel .summary-card strong { display: block; margin-top: 2px; color: rgba(0, 0, 0, .82); font-size: 12px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }        #bom-smart-fill-panel .summary-card--total strong { color: #087f74; }        #bom-smart-fill-panel .summary-op { display: inline-flex; align-items: center; justify-content: center; color: #087f74; font-size: 12px; font-weight: 800; line-height: 1; }        #bom-smart-fill-panel .table-scroll { min-height: 120px; flex: 1 1 auto; overflow: auto; }        #bom-smart-fill-panel .table-caption { display: none; }        #bom-smart-fill-panel table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 11.5px; }        #bom-smart-fill-panel th, #bom-smart-fill-panel td { border-bottom: .5px solid rgba(0, 0, 0, .06); padding: 7px 8px; text-align: left; white-space: nowrap; }        #bom-smart-fill-panel th { background: rgba(0, 0, 0, .06); position: sticky; top: 0; color: rgba(0, 0, 0, .52); font-weight: 500; }        #bom-smart-fill-panel tbody tr:nth-child(even) { background: rgba(0, 0, 0, .03); }        #bom-smart-fill-panel .raw-table td { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }        #bom-smart-fill-panel .row-index { width: 38px; color: rgba(0, 0, 0, .52); text-align: right; }        #bom-smart-fill-panel .bottom { padding: 16px 18px 18px; border-top: .5px solid rgba(0, 0, 0, .06); }        #bom-smart-fill-panel .fill-button { width: 100%; height: 42px; border: 0; border-radius: 10px; background: #087f74; color: #fff; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 8px 18px rgba(8, 127, 116, .22); }        #bom-smart-fill-panel .fill-button:hover:not(:disabled) { background: #066a61; }        #bom-smart-fill-panel .fill-button.success { background: #087f74; box-shadow: 0 8px 18px rgba(8, 127, 116, .18); }        #bom-smart-fill-panel .fill-button.error { background: #e65c53; }        #bom-smart-fill-panel .spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 999px; animation: bomSpin .75s linear infinite; }        #bom-smart-fill-panel .status { min-height: 18px; margin-top: 8px; color: rgba(0, 0, 0, .42); font-size: 10.5px; text-align: center; white-space: pre-wrap; }        #bom-smart-fill-panel .ok { color: #067647; }        #bom-smart-fill-panel .warn { color: #b54708; }        #bom-smart-fill-panel .error { color: #b42318; }        #bom-smart-fill-panel .footer { color: rgba(0, 0, 0, .36); font-size: 10.5px; text-align: right; }        #bom-smart-fill-panel .footer a { color: #2563eb; text-decoration: none; }        #bom-smart-fill-panel .footer a:hover { text-decoration: underline; }        #bom-smart-fill-panel .eng-batch { display: none; padding: 0 18px 12px; }        #bom-smart-fill-panel .eng-batch.open { display: block; }        #bom-smart-fill-panel .eng-batch-head { display: flex; flex-direction: column; gap: 1px; margin-bottom: 6px; }        #bom-smart-fill-panel .eng-batch-head strong { font-size: 12px; color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .eng-batch-head span { font-size: 10.5px; color: rgba(0, 0, 0, .42); }        #bom-smart-fill-panel .eng-batch-input { display: block; width: 100%; min-height: 64px; max-height: 160px; resize: vertical; border: 1px solid rgba(0, 0, 0, .14); border-radius: 8px; padding: 8px; font: inherit; font-size: 12px; background: #fff; color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .eng-batch-actions { display: flex; gap: 8px; margin-top: 6px; }        #bom-smart-fill-panel .eng-batch-status { margin-top: 6px; font-size: 10.5px; color: rgba(0, 0, 0, .5); white-space: pre-wrap; }        @keyframes bomSpin { to { transform: rotate(360deg); } }        @keyframes bomBadgePop { 0% { transform: scale(.96); } 60% { transform: scale(1.04); } 100% { transform: scale(1); } }      </style>      <div class="head">        <div class="brand-logo">${logoHtml}</div>        <div class="title">          <strong>Timesheet Copilot</strong>          <span>用 Excel 批量填写 Timesheet ${APP_VERSION}</span>        </div>        <button class="close-btn" type="button" data-action="close" aria-label="关闭">×</button>      </div>      <div class="tools">        <button class="secondary-btn" type="button" data-action="rollforward">          <span class="action-icon data-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></span>          <span>沿用上周</span>        </button>        <button class="secondary-btn" type="button" data-action="template">          <span class="action-icon excel-icon" aria-hidden="true">            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"></path><path d="m7.5 9.5 4.5 4.5 4.5-4.5"></path><path d="M5 18.5h14"></path><path d="M5 20.5h14"></path></svg>          </span>          <span>下载模板</span>        </button>        <button class="icon-btn" type="button" data-action="undo" title="撤销上次填写" aria-label="撤销上次填写">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>        </button>        <button class="icon-btn" type="button" data-action="reset" title="强制重置本周（恢复到本次会话修改前）" aria-label="强制重置本周">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 1 3.5 7.1"></path><path d="M3 21v-6h6"></path></svg>        </button>        <button class="icon-btn" type="button" data-action="engBatch" title="批量添加项目（编号）" aria-label="批量添加项目">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>        </button>      </div>      <div class="paste-wrap">        <div class="paste-zone" tabindex="0">          <span class="paste-icon" aria-hidden="true">            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H7.5A2.5 2.5 0 0 0 5 6.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6.5A2.5 2.5 0 0 0 16.5 4H15"></path><path d="M9 4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6H9z"></path><path d="M8.5 11h7"></path><path d="M8.5 15h5"></path></svg>          </span>          <strong>粘贴 Excel 数据</strong>          <span>复制后返回本页，或按 Ctrl+V</span>        </div>      </div>      <div class="week-bar" hidden></div>      <textarea spellcheck="false"></textarea>      <div class="eng-batch">        <div class="eng-batch-head"><strong>批量添加项目</strong><span>调用 TIM 自己的 Add Engagement，不提交工时</span></div>        <textarea class="eng-batch-input" spellcheck="false" placeholder="粘贴项目编号：一行一个，也支持逗号/空格分隔"></textarea>        <div class="eng-batch-actions">          <button class="secondary-btn" type="button" data-action="engAdd">加入项目清单</button>          <button class="secondary-btn" type="button" data-action="engClear">清空</button>        </div>        <div class="eng-batch-status"></div>      </div>      <div class="preview-shell">        <div class="preview-meta">          <div class="status-badge"><span>等待 Excel 数据</span></div>          <span class="preview-label">预览</span>        </div>        <div class="preview"></div>      </div>      <div class="bottom">        <button class="fill-button" type="button" data-action="fill">          <span>一键填入 Timesheet 网页</span>        </button>        <div class="status"></div>        <div class="footer">遇到问题？<a href="https://teams.microsoft.com/l/chat/0/0?users=Yu.Xuan.Mao@cn.ey.com" target="_blank" rel="noopener noreferrer">联系开发者</a></div>      </div>    `;
+      root.innerHTML = `      <style>        #bom-smart-fill-panel {          position: fixed;          right: 18px;          bottom: 18px;          z-index: 2147483647;          width: min(520px, calc(100vw - 32px));          height: min(780px, calc(100vh - 32px));          min-width: 380px;          min-height: min(440px, calc(100vh - 32px));          max-width: calc(100vw - 16px);          max-height: calc(100vh - 16px);          background: #fff;          border: 1px solid rgba(0, 0, 0, .08);          border-radius: 18px;          box-shadow: 0 20px 54px rgba(16, 24, 40, .16);          color: rgba(0, 0, 0, .82);          font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;          display: flex;          flex-direction: column;          overflow: hidden;        }        #bom-smart-fill-panel .resize-grip { position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 2px; cursor: nwse-resize; touch-action: none; z-index: 4; color: rgba(0, 0, 0, .3); }        #bom-smart-fill-panel .resize-grip:hover { color: rgba(8, 127, 116, .8); }        #bom-smart-fill-panel .head,        #bom-smart-fill-panel .tools,        #bom-smart-fill-panel .paste-wrap,        #bom-smart-fill-panel .desc-bar,        #bom-smart-fill-panel .week-bar,        #bom-smart-fill-panel .eng-batch,        #bom-smart-fill-panel .field-check,        #bom-smart-fill-panel .notice-bar,        #bom-smart-fill-panel .poc-check { flex: 0 0 auto; }        #bom-smart-fill-panel .head {          display: flex;          align-items: flex-start;          gap: 12px;          padding: 14px 16px 10px;          cursor: move;          user-select: none;        }        #bom-smart-fill-panel .brand-logo {          width: 34px;          height: 34px;          border-radius: 10px;          background: #fff4e6;          display: flex;          align-items: center;          justify-content: center;          flex: 0 0 auto;          overflow: hidden;          border: .5px solid rgba(230, 126, 34, .16);        }        #bom-smart-fill-panel .brand-logo img {          width: 82%;          height: 82%;          object-fit: contain;          display: block;        }        #bom-smart-fill-panel .brand-logo span {          color: #2e2e38;          font-weight: 800;          font-size: 12px;        }        #bom-smart-fill-panel .title { flex: 1; min-width: 0; display: grid; gap: 2px; }        #bom-smart-fill-panel .title strong { font-size: 16px; font-weight: 600; line-height: 1.25; }        #bom-smart-fill-panel .title span { font-size: 12px; line-height: 1.45; color: rgba(0, 0, 0, .54); }        #bom-smart-fill-panel .close-btn {          width: 30px;          height: 30px;          border: 0;          border-radius: 10px;          background: rgba(0, 0, 0, .04);          color: rgba(0, 0, 0, .52);          font-size: 18px;          line-height: 1;        }        #bom-smart-fill-panel textarea {          display: none;        }        #bom-smart-fill-panel .tools {          position: relative;          display: flex;          gap: 10px;          padding: 0 16px 10px;        }        #bom-smart-fill-panel button {          min-height: 34px;          border: 1px solid rgba(0, 0, 0, .11);          background: #f7f7f7;          border-radius: 10px;          color: rgba(0, 0, 0, .82);          cursor: pointer;          font: inherit;          transition: transform .12s ease, background .12s ease, opacity .12s ease;        }        #bom-smart-fill-panel button:active { transform: scale(.98); }        #bom-smart-fill-panel button:disabled { cursor: default; opacity: .72; transform: none; }        #bom-smart-fill-panel .secondary-btn {          flex: 1;          height: 34px;          display: flex;          align-items: center;          justify-content: center;          gap: 7px;          font-size: 12px;          font-weight: 600;          line-height: 1;          white-space: nowrap;        }        #bom-smart-fill-panel .action-icon {          width: 18px;          height: 18px;          border-radius: 5px;          display: inline-flex;          align-items: center;          justify-content: center;          flex: 0 0 auto;        }        #bom-smart-fill-panel .excel-icon,        #bom-smart-fill-panel .data-icon { color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .icon-btn {          width: 34px;          flex: 0 0 34px;          display: flex;          align-items: center;          justify-content: center;          color: rgba(0, 0, 0, .52);        }        #bom-smart-fill-panel .paste-wrap { padding: 0 16px 12px; }        #bom-smart-fill-panel .week-bar { display: flex; flex-wrap: nowrap; gap: 6px; padding: 0 16px 10px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }        #bom-smart-fill-panel .week-bar > * { flex: 0 0 auto; }        #bom-smart-fill-panel .week-bar::-webkit-scrollbar { height: 6px; }        #bom-smart-fill-panel .week-bar::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .14); border-radius: 999px; }        #bom-smart-fill-panel .week-bar[hidden] { display: none; }        #bom-smart-fill-panel .week-info { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 3px 9px; border-radius: 8px; background: #f2f4f7; color: rgba(0, 0, 0, .55); font-size: 11px; white-space: nowrap; }        #bom-smart-fill-panel .week-info b { color: rgba(0, 0, 0, .78); font-weight: 600; }        #bom-smart-fill-panel .week-chip { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; min-height: 30px; padding: 4px 9px; border-radius: 8px; border: 1px solid rgba(0, 0, 0, .1); background: #fff; color: rgba(0, 0, 0, .7); font-size: 11px; line-height: 1.2; cursor: pointer; }        #bom-smart-fill-panel .week-chip small { color: rgba(0, 0, 0, .42); font-size: 10px; }        #bom-smart-fill-panel .week-chip.active { border-color: #087f74; background: #f0fdfa; color: #066a61; }        #bom-smart-fill-panel .week-chip.page::after { content: "当前页"; margin-left: 4px; padding: 0 4px; border-radius: 4px; background: #087f74; color: #fff; font-size: 9px; line-height: 13px; }        #bom-smart-fill-panel .week-chip.negative { border-color: rgba(180, 35, 24, .25); background: #fff6f5; }        #bom-smart-fill-panel .paste-zone {          width: 100%;          min-height: 84px;          border: 1.5px dashed rgba(0, 0, 0, .16);          border-radius: 14px;          padding: 14px 12px;          background: #fbfbfb;          color: rgba(0, 0, 0, .82);          outline: none;          display: flex;          flex-direction: column;          align-items: center;          justify-content: center;          gap: 6px;          text-align: center;          transition: background .15s ease, border-color .15s ease, transform .15s ease;        }        #bom-smart-fill-panel .paste-zone:focus,        #bom-smart-fill-panel .paste-zone--active {          background: rgba(243, 160, 76, .08);          border-color: #e58522;        }        #bom-smart-fill-panel .paste-zone .paste-icon {          width: 30px;          height: 30px;          border-radius: 9px;          background: transparent;          color: rgba(0, 0, 0, .46);          display: inline-flex;          align-items: center;          justify-content: center;        }        #bom-smart-fill-panel .paste-zone strong {          color: rgba(0, 0, 0, .84);          font-size: 13px;          font-weight: 600;        }        #bom-smart-fill-panel .paste-zone span {          color: rgba(0, 0, 0, .42);          font-size: 11px;        }        #bom-smart-fill-panel .paste-zone.has-data {          min-height: 64px;          padding: 14px 12px;        }        #bom-smart-fill-panel .paste-zone.has-data strong {          font-size: 13px;        }        #bom-smart-fill-panel .paste-zone.has-data > span:not(.paste-icon) {          display: none;        }        #bom-smart-fill-panel .paste-zone.has-data .paste-icon {          width: 26px;          height: 26px;          color: #37b63b;        }        #bom-smart-fill-panel textarea {          outline: none;        }        #bom-smart-fill-panel .preview-shell { flex: 1 1 auto; min-height: 0; padding: 0 16px 10px; overflow: hidden; display: flex; flex-direction: column; }        #bom-smart-fill-panel .preview-meta { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }        #bom-smart-fill-panel .status-badge { display: flex; align-items: center; gap: 6px; color: rgba(0, 0, 0, .52); font-size: 12px; min-height: 18px; }        #bom-smart-fill-panel .status-badge b { color: rgba(0, 0, 0, .82); font-weight: 600; }        #bom-smart-fill-panel .read-dot { width: 18px; height: 18px; border-radius: 999px; background: rgba(55, 182, 59, .18); color: #37b63b; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1; }        #bom-smart-fill-panel .status-badge--pop { animation: bomBadgePop .28s ease; }        #bom-smart-fill-panel .preview-label { color: rgba(0, 0, 0, .36); font-size: 11px; }        #bom-smart-fill-panel .preview { min-height: 180px; flex: 1 1 auto; overflow: hidden; display: flex; flex-direction: column; background: #fff; border: .5px solid rgba(0, 0, 0, .08); border-radius: 10px; }        #bom-smart-fill-panel .empty { color: rgba(0, 0, 0, .42); padding: 16px; font-size: 12px; }        #bom-smart-fill-panel .summary { flex: 0 0 auto; padding: 9px 10px 8px; border-bottom: .5px solid rgba(0, 0, 0, .06); background: #f8fafc; }        #bom-smart-fill-panel .summary-title { margin-bottom: 6px; color: rgba(0, 0, 0, .58); font-size: 10.5px; font-weight: 600; }        #bom-smart-fill-panel .summary-equation { display: grid; grid-template-columns: minmax(48px, 1.1fr) 8px minmax(44px, 1fr) 8px minmax(40px, .9fr) 8px minmax(38px, .85fr) 8px minmax(38px, .85fr) 8px minmax(38px, .85fr); gap: 2px; align-items: stretch; }        #bom-smart-fill-panel .summary-card { min-width: 0; min-height: 34px; padding: 5px 6px; border: .5px solid rgba(0, 0, 0, .08); border-radius: 7px; background: #fff; }        #bom-smart-fill-panel .summary-card--total { border-color: rgba(8, 127, 116, .24); background: #f0fdfa; }        #bom-smart-fill-panel .summary-card span { display: block; color: rgba(0, 0, 0, .46); font-size: 9.5px; line-height: 1.15; }        #bom-smart-fill-panel .summary-card strong { display: block; margin-top: 2px; color: rgba(0, 0, 0, .82); font-size: 12px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }        #bom-smart-fill-panel .summary-card--total strong { color: #087f74; }        #bom-smart-fill-panel .summary-op { display: inline-flex; align-items: center; justify-content: center; color: #087f74; font-size: 12px; font-weight: 800; line-height: 1; }        #bom-smart-fill-panel .table-scroll { min-height: 120px; flex: 1 1 auto; overflow: auto; }        #bom-smart-fill-panel .table-caption { display: none; }        #bom-smart-fill-panel table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 11.5px; }        #bom-smart-fill-panel th, #bom-smart-fill-panel td { border-bottom: .5px solid rgba(0, 0, 0, .06); padding: 7px 8px; text-align: left; white-space: nowrap; }        #bom-smart-fill-panel th { background: rgba(0, 0, 0, .06); position: sticky; top: 0; color: rgba(0, 0, 0, .52); font-weight: 500; }        #bom-smart-fill-panel tbody tr:nth-child(even) { background: rgba(0, 0, 0, .03); }        #bom-smart-fill-panel .raw-table td { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }        #bom-smart-fill-panel .row-index { width: 38px; color: rgba(0, 0, 0, .52); text-align: right; }        #bom-smart-fill-panel .bottom { flex: 0 0 auto; padding: 12px 16px 14px; border-top: .5px solid rgba(0, 0, 0, .06); }        #bom-smart-fill-panel .fill-button { width: 100%; height: 40px; border: 0; border-radius: 10px; background: #087f74; color: #fff; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 8px 18px rgba(8, 127, 116, .22); }        #bom-smart-fill-panel .fill-button:hover:not(:disabled) { background: #066a61; }        #bom-smart-fill-panel .fill-button.success { background: #087f74; box-shadow: 0 8px 18px rgba(8, 127, 116, .18); }        #bom-smart-fill-panel .fill-button.error { background: #e65c53; }        #bom-smart-fill-panel .spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 999px; animation: bomSpin .75s linear infinite; }        #bom-smart-fill-panel .status { min-height: 18px; margin-top: 8px; color: rgba(0, 0, 0, .42); font-size: 10.5px; text-align: center; white-space: pre-wrap; }        #bom-smart-fill-panel .ok { color: #067647; }        #bom-smart-fill-panel .warn { color: #b54708; }        #bom-smart-fill-panel .error { color: #b42318; }        #bom-smart-fill-panel .footer { color: rgba(0, 0, 0, .36); font-size: 10.5px; text-align: right; }        #bom-smart-fill-panel .footer a { color: #2563eb; text-decoration: none; }        #bom-smart-fill-panel .footer a:hover { text-decoration: underline; }        #bom-smart-fill-panel .desc-bar { display: grid; gap: 6px; padding: 0 16px 10px; }
+        #bom-smart-fill-panel .desc-bar[hidden] { display: none; }
+        #bom-smart-fill-panel .desc-bar-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: rgba(0, 0, 0, .78); }
+        #bom-smart-fill-panel .desc-bar-head b { font-weight: 600; white-space: nowrap; }
+        #bom-smart-fill-panel .desc-bar-scope { flex: 1; min-width: 0; font-size: 10.5px; color: rgba(0, 0, 0, .5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #bom-smart-fill-panel .desc-bar-row { display: flex; gap: 6px; align-items: center; }
+        #bom-smart-fill-panel .desc-bar select { flex: 0 0 auto; min-height: 30px; border: 1px solid rgba(0, 0, 0, .14); border-radius: 7px; font: inherit; font-size: 11.5px; background: #fff; color: rgba(0, 0, 0, .78); padding: 0 4px; }
+        #bom-smart-fill-panel .desc-bar input { flex: 1; min-width: 0; min-height: 30px; border: 1px solid rgba(0, 0, 0, .14); border-radius: 7px; padding: 0 8px; font: inherit; font-size: 11.5px; background: #fff; color: rgba(0, 0, 0, .78); }
+        #bom-smart-fill-panel .desc-bar.uniform .desc-from, #bom-smart-fill-panel .desc-bar.uniform .desc-arrow { display: none; }
+        #bom-smart-fill-panel .desc-arrow { flex: 0 0 auto; color: rgba(0, 0, 0, .42); font-size: 11px; }
+        #bom-smart-fill-panel .target-desc { margin-top: 4px; padding: 3px 7px; border-radius: 6px; background: #fff7ed; color: #9a3412; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #bom-smart-fill-panel .eng-batch { display: none; padding: 0 18px 12px; }        #bom-smart-fill-panel .eng-batch.open { display: block; }        #bom-smart-fill-panel .eng-batch-head { display: flex; flex-direction: column; gap: 1px; margin-bottom: 6px; }        #bom-smart-fill-panel .eng-batch-head strong { font-size: 12px; color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .eng-batch-head span { font-size: 10.5px; color: rgba(0, 0, 0, .42); }        #bom-smart-fill-panel .eng-batch-input { display: block; width: 100%; min-height: 64px; max-height: 160px; resize: vertical; border: 1px solid rgba(0, 0, 0, .14); border-radius: 8px; padding: 8px; font: inherit; font-size: 12px; background: #fff; color: rgba(0, 0, 0, .78); }        #bom-smart-fill-panel .eng-batch-actions { display: flex; gap: 8px; margin-top: 6px; }        #bom-smart-fill-panel .eng-batch-status { margin-top: 6px; font-size: 10.5px; color: rgba(0, 0, 0, .5); white-space: pre-wrap; }        @keyframes bomSpin { to { transform: rotate(360deg); } }        @keyframes bomBadgePop { 0% { transform: scale(.96); } 60% { transform: scale(1.04); } 100% { transform: scale(1); } }      </style>      <div class="head">        <div class="brand-logo">${logoHtml}</div>        <div class="title">          <strong>Timesheet Copilot</strong>          <span>用 Excel 批量填写 Timesheet ${APP_VERSION}</span>        </div>        <button class="close-btn" type="button" data-action="close" aria-label="关闭">×</button>      </div>      <div class="tools">        <button class="secondary-btn" type="button" data-action="rollforward">          <span class="action-icon data-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></span>          <span>沿用上周</span>        </button>        <button class="secondary-btn" type="button" data-action="template">          <span class="action-icon excel-icon" aria-hidden="true">            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"></path><path d="m7.5 9.5 4.5 4.5 4.5-4.5"></path><path d="M5 18.5h14"></path><path d="M5 20.5h14"></path></svg>          </span>          <span>下载模板</span>        </button>        <button class="icon-btn" type="button" data-action="undo" title="撤销上次填写" aria-label="撤销上次填写">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>        </button>        <button class="icon-btn" type="button" data-action="reset" title="强制重置本周（恢复到本次会话修改前）" aria-label="强制重置本周">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 1 3.5 7.1"></path><path d="M3 21v-6h6"></path></svg>        </button>        <button class="icon-btn" type="button" data-action="engBatch" title="批量添加项目（编号）" aria-label="批量添加项目">          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>        </button>      </div>      <div class="paste-wrap">        <div class="paste-zone" tabindex="0">          <span class="paste-icon" aria-hidden="true">            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H7.5A2.5 2.5 0 0 0 5 6.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6.5A2.5 2.5 0 0 0 16.5 4H15"></path><path d="M9 4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6H9z"></path><path d="M8.5 11h7"></path><path d="M8.5 15h5"></path></svg>          </span>          <strong>粘贴 Excel 数据</strong>          <span>复制后返回本页，或按 Ctrl+V</span>        </div>      </div>      <div class="desc-bar" hidden>
+        <div class="desc-bar-head"><b>按通知改描述</b><span class="desc-bar-scope">粘贴宽表后填规则，自动改写宽表</span></div>
+        <div class="desc-bar-row">
+          <select class="desc-mode" aria-label="修改方式"><option value="replace">查找替换</option><option value="uniform">统一改成</option></select>
+          <input class="desc-from" placeholder="旧文字" spellcheck="false">
+          <span class="desc-arrow">→</span>
+          <input class="desc-to" placeholder="新文字" spellcheck="false">
+        </div>
+      </div>
+      <div class="week-bar" hidden></div>      <textarea spellcheck="false"></textarea>      <div class="eng-batch">        <div class="eng-batch-head"><strong>批量添加项目</strong><span>调用 TIM 自己的 Add Engagement，不提交工时</span></div>        <textarea class="eng-batch-input" spellcheck="false" placeholder="粘贴项目编号：一行一个，也支持逗号/空格分隔"></textarea>        <div class="eng-batch-actions">          <button class="secondary-btn" type="button" data-action="engAdd">加入项目清单</button>          <button class="secondary-btn" type="button" data-action="engClear">清空</button>        </div>        <div class="eng-batch-status"></div>      </div>      <div class="preview-shell">        <div class="preview-meta">          <div class="status-badge"><span>等待 Excel 数据</span></div>          <span class="preview-label">预览</span>        </div>        <div class="preview"></div>      </div>      <div class="bottom">        <button class="fill-button" type="button" data-action="fill">          <span>一键填入 Timesheet 网页</span>        </button>        <div class="status"></div>        <div class="footer">遇到问题？<a href="https://teams.microsoft.com/l/chat/0/0?users=Yu.Xuan.Mao@cn.ey.com" target="_blank" rel="noopener noreferrer">联系开发者</a></div>      </div>      <div class="resize-grip" title="拖动调整面板大小" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M9 3 3 9"></path><path d="M9 6.5 6.5 9"></path></svg></div>    `;
       root.insertAdjacentHTML("beforeend", `<style>
-        #bom-smart-fill-panel .field-check { padding: 0 18px 12px; max-height: 198px; overflow: auto; }
+        #bom-smart-fill-panel .field-check { padding: 0 16px 10px; max-height: 198px; overflow: auto; }
         #bom-smart-fill-panel .field-check[hidden] { display: none; }
         #bom-smart-fill-panel .field-check-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: rgba(0, 0, 0, .78); }
         #bom-smart-fill-panel .field-check-head b { font-weight: 600; white-space: nowrap; }
@@ -2569,6 +2789,14 @@ void((() => {
       const fillButton = root.querySelector(".fill-button");
       const head = root.querySelector(".head");
       const weekBar = root.querySelector(".week-bar");
+      const descBar = root.querySelector(".desc-bar");
+      const descModeEl = root.querySelector(".desc-mode");
+      const descFromEl = root.querySelector(".desc-from");
+      const descToEl = root.querySelector(".desc-to");
+      const descScopeEl = root.querySelector(".desc-bar-scope");
+      const DESC_RULE_KEY = "bomCopilot.v1.1.descRule";
+      let descRule = { mode: "replace", from: "", to: "" };
+      let descRuleTimer = null;
       const engBatchBox = root.querySelector(".eng-batch");
       const engBatchInput = root.querySelector(".eng-batch-input");
       const engBatchStatusEl = root.querySelector(".eng-batch-status");
@@ -2650,6 +2878,60 @@ void((() => {
       const noticesHandler = () => showNotices();
       window.addEventListener("timcopilot:notices", noticesHandler);
       showNotices();
+
+      const tutorial = document.createElement("div");
+      tutorial.className = "tutorial";
+      tutorial.hidden = true;
+      tutorial.innerHTML = `
+        <div class="tutorial-card">
+          <div class="tutorial-head"><strong>使用教程 · 批量修改工时</strong><button type="button" data-action="tutorialClose">知道啦</button></div>
+          <div class="tutorial-step"><b>1. 准备修订宽表</b><p>从 Excel 复制修订后的明细（表头至少含 <code>EngCode</code>、<code>TransactionDate</code>、<code>ChargeHours</code>，建议含 <code>Time Type</code>、<code>Type</code>、<code>Activity</code>、<code>Description</code>），回到本页粘贴到上方。面板会按周自动汇总成「本周修改」。</p></div>
+          <div class="tutorial-step"><b>2. 设置描述规则</b><p>在「按通知改描述」里选「查找替换」或「统一改成」，填好旧文字/新文字。预览会标出要改描述的行；描述只改页面上已经有的行，工时数字不变。</p></div>
+          <div class="tutorial-step"><b>3. 一键开始处理</b><p>点右上角 <code>⋯</code> → <code>批量修改工时（历史周 + 描述）</code>，面板切成左右两栏，点「一键开始处理」。它会逐周跳转、自动把改动填进页面，并在 TIM 表格里高亮改过的行。</p></div>
+          <div class="tutorial-step"><b>4. 人工保存</b><p>每一周填好后，请在 TIM 里自己点「保存」。面板每 6 秒只读读回核对，检测到保存后自动前往下一周；中途想停就点「停止自动处理」。</p></div>
+          <div class="tutorial-step"><b>5. 收尾确认</b><p>全部周都显示「已生效」后，在 TIM 里确认总工时并提交。Copilot 从不代你保存或提交，改动只在浏览器页面里。</p></div>
+          <div class="tutorial-step"><b>6. 模板与更新</b><p><code>⋯</code> → <code>下载模板</code> 的 Excel 里有「宽表流水」页，可直接按行填日期和小时；<code>⋯</code> → <code>检查更新</code> 让 Copilot 在后台自动更新到最新版。</p></div>
+          <div class="tutorial-tip">提示：改历史周前先确认 TIM 允许编辑该周（Processed 的周需要先在 TIM 撤销/重开）。切周或刷新页面后面板会自动恢复，宽表和规则都不会丢。</div>
+        </div>`;
+      root.appendChild(tutorial);
+
+      let updatePollTimer = null;
+      function applyUpdateResult(res) {
+        if (!res) return;
+        if (res.ok === false) setStatus(`检查更新失败：${res.error || "网络不可用"}`, "warn");
+        else if (res.updated) setStatus(`已自动更新到 ${res.latest || "新版本"}（面板已刷新）。`, "ok");
+        else setStatus(`已是最新版本 ${res.latest || APP_VERSION}。`, "ok");
+      }
+      function checkUpdate() {
+        let askAt = 0;
+        try {
+          askAt = Date.now();
+          localStorage.setItem("bomCopilot.updateAsk", String(askAt));
+        } catch {
+          setStatus("浏览器禁止了本地存储，无法请求后台检查更新。", "warn");
+          return;
+        }
+        setStatus("正在通过后台检查更新…", "");
+        const started = Date.now();
+        if (updatePollTimer) clearInterval(updatePollTimer);
+        updatePollTimer = setInterval(() => {
+          let res = null;
+          try { res = JSON.parse(localStorage.getItem("bomCopilot.updateResult") || "null"); } catch {}
+          if (res && Number(res.at) >= askAt - 2000) {
+            clearInterval(updatePollTimer);
+            updatePollTimer = null;
+            try { localStorage.removeItem("bomCopilot.updateResult"); localStorage.removeItem("bomCopilot.updateAsk"); } catch {}
+            applyUpdateResult(res);
+            return;
+          }
+          if (Date.now() - started > 30000) {
+            clearInterval(updatePollTimer);
+            updatePollTimer = null;
+            try { localStorage.removeItem("bomCopilot.updateAsk"); } catch {}
+            setStatus("检查更新超时：后台没有响应。请确认是通过桌面快捷方式打开的 Copilot 窗口。", "warn");
+          }
+        }, 800);
+      }
       const rowStyle = document.createElement("style");
       rowStyle.textContent = `
         #bom-smart-fill-panel .view-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(0,0,0,.05); }
@@ -2686,11 +2968,11 @@ void((() => {
         #bom-smart-fill-panel .rows-actions button:disabled { opacity: .55; cursor: default; }
         #bom-smart-fill-panel .tools { position: relative; }
         #bom-smart-fill-panel .tools-hidden { display: none !important; }
-        #bom-smart-fill-panel .tools-menu { position: absolute; right: 18px; top: 40px; z-index: 5; min-width: 148px; padding: 6px; border-radius: 10px; border: .5px solid rgba(0,0,0,.1); background: #fff; box-shadow: 0 10px 28px rgba(16,24,40,.16); display: grid; gap: 2px; }
+        #bom-smart-fill-panel .tools-menu { position: absolute; right: 16px; top: 40px; z-index: 5; min-width: 196px; padding: 6px; border-radius: 10px; border: .5px solid rgba(0,0,0,.1); background: #fff; box-shadow: 0 10px 28px rgba(16,24,40,.16); display: grid; gap: 2px; }
         #bom-smart-fill-panel .tools-menu[hidden] { display: none; }
         #bom-smart-fill-panel .tools-menu button { min-height: 30px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; text-align: left; font-size: 12px; color: rgba(0,0,0,.78); }
         #bom-smart-fill-panel .tools-menu button:hover { background: rgba(0,0,0,.05); }
-        #bom-smart-fill-panel .notice-bar { margin: 0 18px 10px; display: grid; gap: 4px; }
+        #bom-smart-fill-panel .notice-bar { margin: 0 16px 10px; display: grid; gap: 4px; }
         #bom-smart-fill-panel .notice-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; background: #fffbeb; border: .5px solid rgba(181,71,8,.3); font-size: 11px; color: #92400e; }
         #bom-smart-fill-panel .notice-row a { color: #2563eb; text-decoration: none; white-space: nowrap; }
         #bom-smart-fill-panel .notice-row button { margin-left: auto; min-height: 20px; padding: 0 5px; border: 0; background: transparent; color: inherit; }
@@ -2747,6 +3029,37 @@ void((() => {
         #bom-smart-fill-panel .wizard-item-state { flex: 0 0 auto; font-size: 10px; color: rgba(0,0,0,.4); }
         #bom-smart-fill-panel .wizard-item.saved .wizard-item-state { color: #067647; }
         #bom-smart-fill-panel .wizard-item.applied .wizard-item-state { color: #b54708; }
+        #bom-smart-fill-panel .autorun-bar { display: flex; gap: 8px; margin-top: 8px; }
+        #bom-smart-fill-panel .autorun-bar .wizard-primary { min-height: 36px; font-size: 13px; }
+        #bom-smart-fill-panel .autorun-bar .wizard-primary.stopping { background: #b42318; }
+        #bom-smart-fill-panel .autorun-bar .wizard-primary.stopping:hover { background: #912018; }
+        #bom-smart-fill-panel .autorun-note { margin-top: 5px; font-size: 10.5px; color: rgba(0,0,0,.45); line-height: 1.45; }
+        #bom-smart-fill-panel .autorun-note.active { color: #066a61; font-weight: 600; }
+        #bom-smart-fill-panel .work { display: contents; }
+        #bom-smart-fill-panel .col { display: contents; }
+        #bom-smart-fill-panel.two-col .work { display: flex; flex: 1 1 auto; min-height: 0; gap: 10px; padding: 0 16px 6px; }
+        #bom-smart-fill-panel.two-col .col { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+        #bom-smart-fill-panel.two-col .col-a { overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
+        #bom-smart-fill-panel.two-col .col-b { overflow: hidden; gap: 8px; }
+        #bom-smart-fill-panel.two-col .col-b .preview-shell { flex: 1 1 auto; padding: 0; min-height: 0; }
+        #bom-smart-fill-panel.two-col .col-b > .eng-batch { flex: 0 1 auto; max-height: 62%; overflow-y: auto; margin: 0; padding: 10px 12px; border: 1px solid rgba(0, 0, 0, .08); border-radius: 10px; background: #fff; }
+        #bom-smart-fill-panel.two-col .col-a > .paste-wrap,
+        #bom-smart-fill-panel.two-col .col-a > .desc-bar,
+        #bom-smart-fill-panel.two-col .col-a > .week-bar,
+        #bom-smart-fill-panel.two-col .col-a > .field-check,
+        #bom-smart-fill-panel.two-col .col-a > .eng-batch { padding-left: 0; padding-right: 0; margin-left: 0; margin-right: 0; }
+        #bom-smart-fill-panel.two-col .col-a > .paste-wrap { padding-top: 2px; }
+        #bom-smart-fill-panel .tutorial { position: absolute; inset: 0; z-index: 7; background: rgba(255,255,255,.97); display: flex; align-items: stretch; justify-content: center; overflow: auto; }
+        #bom-smart-fill-panel .tutorial[hidden] { display: none; }
+        #bom-smart-fill-panel .tutorial-card { width: 100%; padding: 16px 18px 20px; display: grid; gap: 10px; align-content: start; }
+        #bom-smart-fill-panel .tutorial-head { display: flex; align-items: center; gap: 8px; }
+        #bom-smart-fill-panel .tutorial-head strong { font-size: 15px; color: rgba(0,0,0,.85); }
+        #bom-smart-fill-panel .tutorial-head button { margin-left: auto; min-height: 28px; padding: 0 12px; font-size: 11.5px; border-radius: 8px; }
+        #bom-smart-fill-panel .tutorial-step { border: .5px solid rgba(0,0,0,.08); border-radius: 10px; padding: 9px 11px; background: #fff; }
+        #bom-smart-fill-panel .tutorial-step b { display: block; font-size: 12.5px; color: #066a61; margin-bottom: 3px; }
+        #bom-smart-fill-panel .tutorial-step p { margin: 0; font-size: 11.5px; color: rgba(0,0,0,.62); line-height: 1.55; }
+        #bom-smart-fill-panel .tutorial-step code { background: #f2f4f7; border-radius: 4px; padding: 0 4px; font-size: 11px; }
+        #bom-smart-fill-panel .tutorial-tip { font-size: 11px; color: #92400e; background: #fffbeb; border: .5px solid rgba(181,71,8,.3); border-radius: 8px; padding: 7px 9px; line-height: 1.5; }
       `;
       root.appendChild(rowStyle);
       const toolsBar = root.querySelector(".tools");
@@ -2759,7 +3072,7 @@ void((() => {
       const moreMenu = document.createElement("div");
       moreMenu.className = "tools-menu";
       moreMenu.hidden = true;
-      moreMenu.innerHTML = '<button type="button" data-menu-action="history">改历史周</button><div class="menu-sep"></div><button type="button" data-menu-action="template">下载模板</button><button type="button" data-menu-action="engBatch">批量加项目</button>';
+      moreMenu.innerHTML = '<button type="button" data-menu-action="history">批量修改工时（历史周 + 描述）</button><div class="menu-sep"></div><button type="button" data-menu-action="template">下载模板</button><button type="button" data-menu-action="engBatch">批量加项目</button><div class="menu-sep"></div><button type="button" data-menu-action="tutorial">使用教程</button><button type="button" data-menu-action="update">检查更新</button>';
       toolsBar.appendChild(moreBtn);
       toolsBar.appendChild(moreMenu);
       ["template", "engBatch"].forEach((action) => {
@@ -2793,6 +3106,93 @@ void((() => {
         engBatchStatusEl.textContent = message;
       }
 
+      const RECT_KEY = "bomCopilot.v1.1.panelRect";
+      let gripMoveHandler = null;
+      let gripUpHandler = null;
+
+      function hasTimesheetVm() {
+        const appRoot = document.querySelector("#app");
+        if (!appRoot || !appRoot.__vue__) return false;
+        try { return Boolean(findTimesheetVm()); } catch { return false; }
+      }
+
+      function clampPanelRect(rect) {
+        const margin = 16;
+        const maxW = Math.max(320, window.innerWidth - margin);
+        const maxH = Math.max(280, window.innerHeight - margin);
+        const width = Math.min(Math.max(Math.min(380, maxW), Number(rect.width) || 0), maxW);
+        const height = Math.min(Math.max(Math.min(440, maxH), Number(rect.height) || 0), maxH);
+        const left = Math.min(Math.max(0, Number(rect.left) || 0), Math.max(0, window.innerWidth - width));
+        const top = Math.min(Math.max(0, Number(rect.top) || 0), Math.max(0, window.innerHeight - height));
+        return { left, top, width, height };
+      }
+
+      function currentPanelRect() {
+        const rect = root.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+      }
+
+      function applyPanelRect(rect) {
+        const next = clampPanelRect(rect);
+        root.style.left = `${next.left}px`;
+        root.style.top = `${next.top}px`;
+        root.style.width = `${next.width}px`;
+        root.style.height = `${next.height}px`;
+        root.style.right = "auto";
+        root.style.bottom = "auto";
+      }
+
+      function storePanelRect() {
+        try { localStorage.setItem(RECT_KEY, JSON.stringify(currentPanelRect())); } catch {}
+      }
+
+      function restorePanelRect() {
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(RECT_KEY) || "null"); } catch {}
+        if (saved && typeof saved === "object" && Number(saved.width) > 0) applyPanelRect(saved);
+      }
+
+      function clampOnViewportChange() {
+        if (!root.style.left) return;
+        applyPanelRect(currentPanelRect());
+      }
+
+      function startResize(event) {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = root.getBoundingClientRect();
+        const startX = event.clientX;
+        const startY = event.clientY;
+        root.style.left = `${rect.left}px`;
+        root.style.top = `${rect.top}px`;
+        root.style.width = `${rect.width}px`;
+        root.style.height = `${rect.height}px`;
+        root.style.right = "auto";
+        root.style.bottom = "auto";
+        gripMoveHandler = (moveEvent) => {
+          const next = clampPanelRect({
+            left: rect.left,
+            top: rect.top,
+            width: rect.width + (moveEvent.clientX - startX),
+            height: rect.height + (moveEvent.clientY - startY),
+          });
+          root.style.left = `${next.left}px`;
+          root.style.top = `${next.top}px`;
+          root.style.width = `${next.width}px`;
+          root.style.height = `${next.height}px`;
+        };
+        gripUpHandler = () => {
+          document.removeEventListener("pointermove", gripMoveHandler, true);
+          document.removeEventListener("pointerup", gripUpHandler, true);
+          gripMoveHandler = null;
+          gripUpHandler = null;
+          storePanelRect();
+        };
+        document.addEventListener("pointermove", gripMoveHandler, true);
+        document.addEventListener("pointerup", gripUpHandler, true);
+      }
+
       function startDrag(event) {
         if (event.button !== 0 || event.target.closest("button,a")) return;
         const rect = root.getBoundingClientRect();
@@ -2815,6 +3215,7 @@ void((() => {
           document.removeEventListener("pointerup", dragUpHandler, true);
           dragMoveHandler = null;
           dragUpHandler = null;
+          storePanelRect();
         };
         document.addEventListener("pointermove", dragMoveHandler, true);
         document.addEventListener("pointerup", dragUpHandler, true);
@@ -2854,20 +3255,30 @@ void((() => {
           const classes = ["week-chip", isActive ? "active" : "", isPage ? "page" : "", negative ? "negative" : ""].filter(Boolean).join(" ");
           const count = isNet ? `${week.items.length} 项` : `${week.entries.length} 行`;
           const hours = week.mode === "target" ? `+${week.plus.toFixed(1)} / ${week.minus.toFixed(1)}h` : `${week.mode === "delta" && week.total > 0 ? "+" : ""}${(week.total || 0).toFixed(1)}h`;
-          chips.push(`<button class="${classes}" type="button" data-week="${escapeHtml(week.weekEnd)}" title="${escapeHtml(weekLabel(week.weekEnd))}"><span>${escapeHtml(weekLabel(week.weekEnd))}</span><small>${escapeHtml(count)} ${escapeHtml(hours)}</small></button>`);
+          chips.push(`<button class="${classes}" type="button" data-week="${escapeHtml(week.weekEnd)}" title="${escapeHtml(weekLabel(week.weekEnd))}${isPage ? "" : " · 点击切换到这一周"}"><span>${escapeHtml(weekLabel(week.weekEnd))}</span><small>${escapeHtml(count)} ${escapeHtml(hours)}</small></button>`);
         });
         weekBar.innerHTML = chips.join("");
         weekBar.hidden = false;
         weekBar.querySelectorAll("[data-week]").forEach((chip) => {
           chip.addEventListener("click", () => {
-            activeWeek = chip.dataset.week;
+            const page = pageWeekInfo();
+            const weekEnd = chip.dataset.week;
+            if (weekEnd !== page.weekEnd) {
+              const hit = historyWeeks().find((w) => w.weekEnd === weekEnd);
+              if (!hit) {
+                setStatus(`TIM 周列表里没读到 ${weekLabel(weekEnd)}，请在 TIM 里手动切过去。`, "warn");
+                return;
+              }
+              setStatus(`正在切换到 ${weekLabel(weekEnd)}…面板会自动恢复，宽表和规则都会保留。`, "");
+              jumpToWeek(hit.id);
+              return;
+            }
+            activeWeek = weekEnd;
             pendingApplySignature = "";
             renderWeekBar();
             setFillState("idle");
             if (currentPlan && currentPlan.mode === "target") renderTargetPreview();
-            const page = pageWeekInfo();
-            if (activeWeek !== page.weekEnd) setStatus(`已选 ${weekLabel(activeWeek)}；当前页面是 ${weekLabel(page.weekEnd)}，请先在 TIM 切到所选周。`, "warn");
-            else setStatus(`已选当前页 ${weekLabel(activeWeek)}，可以应用。`, "ok");
+            setStatus(`已选当前页 ${weekLabel(weekEnd)}，可以应用。`, "ok");
           });
         });
       }
@@ -2877,7 +3288,7 @@ void((() => {
         targetState.expanded.clear();
         targetState.failed.clear();
         try {
-          currentPlan = String(text || "").trim() ? buildPlan(text) : null;
+          currentPlan = String(text || "").trim() ? buildPlan(text, descRuleTransform) : null;
         } catch {
           currentPlan = null;
         }
@@ -2891,7 +3302,109 @@ void((() => {
           activeWeek = "";
         }
         renderWeekBar();
+        refreshDescBar();
+        if (currentPlan && currentPlan.mode === "target") renderTargetPreview();
         setFillState("idle");
+        if (autorun.active) setTimeout(autorunStep, 300);
+      }
+
+      function descRuleTransform(rawDescription) {
+        const raw = String(rawDescription == null ? "" : rawDescription);
+        const to = String(descRule.to || "");
+        if (!to.trim()) return { description: raw, from: "" };
+        if (descRule.mode === "uniform") {
+          const next = to.trim();
+          if (normDesc(raw) === normDesc(next)) return { description: raw, from: "" };
+          return { description: next, from: raw };
+        }
+        const from = String(descRule.from || "");
+        if (!from || !raw.includes(from)) return { description: raw, from: "" };
+        if (to && raw.includes(to)) return { description: raw, from: "" };
+        return { description: raw.split(from).join(to), from: raw };
+      }
+
+      function loadDescRule() {
+        try {
+          const raw = JSON.parse(sessionStorage.getItem(DESC_RULE_KEY) || "null");
+          if (raw && typeof raw === "object") {
+            descRule = {
+              mode: raw.mode === "uniform" ? "uniform" : "replace",
+              from: String(raw.from || ""),
+              to: String(raw.to || ""),
+            };
+          }
+        } catch {}
+        descModeEl.value = descRule.mode;
+        descFromEl.value = descRule.from;
+        descToEl.value = descRule.to;
+        descBar.classList.toggle("uniform", descRule.mode === "uniform");
+      }
+
+      function storeDescRule() {
+        try {
+          sessionStorage.setItem(DESC_RULE_KEY, JSON.stringify(descRule));
+        } catch {}
+      }
+
+      function scheduleDescPlanRebuild() {
+        if (descRuleTimer) clearTimeout(descRuleTimer);
+        descRuleTimer = setTimeout(() => {
+          descRuleTimer = null;
+          if (String(textarea.value || "").trim()) updatePlanFromText(textarea.value);
+        }, 300);
+      }
+
+      function descPlanStats(week) {
+        const out = { rows: 0, already: 0, missing: 0, conflict: 0 };
+        let vm = null;
+        try { vm = findTimesheetVm(); } catch {}
+        const table = vm && Array.isArray(vm.$data.tableData) ? vm.$data.tableData : [];
+        const claimed = new Set();
+        (week.items || []).forEach((item) => {
+          if (!String(item.description || "").trim()) return;
+          if (!(Number(item.total) > 0.049)) return;
+          const pair = pairDescRow(table, item);
+          if (!pair.row) {
+            out.missing += 1;
+            return;
+          }
+          if (normDesc(pair.row.description) === normDesc(item.description)) {
+            out.already += 1;
+            claimed.add(pair.row);
+            return;
+          }
+          if (pair.ambiguous || claimed.has(pair.row)) {
+            out.conflict += 1;
+            return;
+          }
+          claimed.add(pair.row);
+          out.rows += 1;
+        });
+        return out;
+      }
+
+      function refreshDescBar() {
+        const hasPlan = Boolean(currentPlan && currentPlan.weeks && currentPlan.weeks.length);
+        descBar.hidden = !hasPlan;
+        if (!hasPlan) return;
+        const page = pageWeekInfo();
+        const week = currentPlan.weeks.find((item) => item.weekEnd === page.weekEnd);
+        const parts = [];
+        const hasNew = Boolean(String(descRule.to || "").trim());
+        if (!hasNew) parts.push("填「新文字」后自动改写宽表（只动描述，工时不变）");
+        if (descRule.mode === "replace" && !String(descRule.from || "").trim()) parts.push("查找替换还需要「旧文字」");
+        if (!week) {
+          parts.push(`当前页 ${weekLabel(page.weekEnd)} 不在宽表里`);
+        } else {
+          const stats = descPlanStats(week);
+          if (stats.rows) parts.push(`${weekLabel(week.weekEnd)} · 将改 ${stats.rows} 行描述`);
+          if (stats.already) parts.push(`已是目标 ${stats.already} 行`);
+          if (stats.conflict) parts.push(`找到多行 ${stats.conflict} 项`);
+          if (stats.missing) parts.push(`找不到 ${stats.missing} 项`);
+          if (hasNew && !stats.rows && !stats.already && !stats.missing && !stats.conflict) parts.push(`${weekLabel(week.weekEnd)} · 没有可改的描述`);
+        }
+        descScopeEl.textContent = parts.join(" · ");
+        descScopeEl.title = descScopeEl.textContent;
       }
 
       function persistInput(text) {
@@ -2920,6 +3433,10 @@ void((() => {
         if (fieldTimer) clearTimeout(fieldTimer);
         fieldTimer = setTimeout(() => {
           fieldTimer = null;
+          if (!hasTimesheetVm()) {
+            fieldCheck.hidden = true;
+            return;
+          }
           runFieldCheck(text, { autoFix: false });
         }, 700);
       }
@@ -3052,11 +3569,13 @@ void((() => {
         setTimeout(() => {
           try {
             const lost = (result.changeCells || []).filter((cell) => Math.abs(parseNumber(cell.row[cell.day]) - cell.to) >= 0.05);
+            const lostDesc = (result.descChangeCells || []).filter((cell) => normDesc(cell.row.description) !== normDesc(cell.to));
             const actual = tableWeekTotal();
             const diff = round1(actual - result.expectedTotal);
-            if (!lost.length && Math.abs(diff) < 0.1) return;
+            if (!lost.length && !lostDesc.length && Math.abs(diff) < 0.1) return;
             const parts = [];
             if (lost.length) parts.push(`${lost.length} 处修改没有留在页面上`);
+            if (lostDesc.length) parts.push(`${lostDesc.length} 行描述没有留在页面上`);
             if (Math.abs(diff) >= 0.1) parts.push(`本周合计 ${actual.toFixed(1)}h，预期 ${result.expectedTotal.toFixed(1)}h`);
             setStatus(`注意：${parts.join("；")}。可能有字段没被 TIM 接受，先别保存，回到「字段体检」核对。`, "error");
           } catch {}
@@ -3293,7 +3812,7 @@ void((() => {
           <label>Activity<select ${fieldAttr("activity")}>${actOptions}</select></label>
           <label class="wide">Description<input type="text" value="${escapeHtml(desired.description || "")}" ${fieldAttr("description")} spellcheck="false"></label>
           ${note ? `<div class="target-note wide">${escapeHtml(note)}</div>` : ""}
-          <button type="button" class="wide" data-target-action="reset" data-target-index="${index}">还原这一项的字段</button>
+          <button type="button" class="wide" data-target-action="reset" data-target-index="${index}">改回原来的项目/活动</button>
         </div>`;
       }
 
@@ -3309,13 +3828,16 @@ void((() => {
           .join(" · ");
         const plus = item.plus > 0.049 ? `<span class="target-hours">+${item.plus.toFixed(1)}h</span>` : "";
         const minus = item.minus < -0.049 ? `<span class="target-hours negative">${item.minus.toFixed(1)}h</span>` : "";
+        const descFrom = String(item.descriptionFrom || "");
+        const descLine = descFrom ? `<div class="target-desc" title="${escapeHtml(descFrom)} → ${escapeHtml(item.description || "")}">描述改成：${escapeHtml(clipText(descFrom))} → ${escapeHtml(clipText(item.description || ""))}</div>` : "";
         return `<div class="target-item ${changed ? "changed" : ""}">
           <div class="target-line">
             ${plus}${minus}
-            <span class="target-name" title="${escapeHtml(desired.description || "")}"><code>${escapeHtml(desired.engCode)}</code> · ${escapeHtml(desired.activity)} · ${escapeHtml(desired.type)}/${escapeHtml(desired.timeType)}${changed ? " · 已改字段" : ""}</span>
+            <span class="target-name" title="${escapeHtml(desired.description || "")}"><code>${escapeHtml(desired.engCode)}</code> · ${escapeHtml(desired.activity)} · ${escapeHtml(desired.type)}/${escapeHtml(desired.timeType)}${changed ? " · 已换成" : ""}</span>
             <span class="target-days">${escapeHtml(days)}</span>
-            <button type="button" data-target-action="edit" data-target-index="${index}">${expanded ? "收起" : "改字段"}</button>
+            <button type="button" data-target-action="edit" data-target-index="${index}">${expanded ? "收起" : "换项目/活动"}</button>
           </div>
+          ${descLine}
           ${expanded ? targetEditorHtml(item, index, desired) : ""}
         </div>`;
       }
@@ -3365,7 +3887,9 @@ void((() => {
         pasteZone.innerHTML = '<span class="paste-icon" aria-hidden="true">✓</span><strong>修订数据已识别</strong>';
         setReadBadge(week.items.length, 7 + dayFields.length);
         const pageOk = week.weekEnd === page.weekEnd;
-        const head = `<div class="summary"><div class="summary-title">本周目标净额 ${week.plus > 0.049 ? `+${week.plus.toFixed(1)}h` : "0h"}${week.minus < -0.049 ? ` / ${week.minus.toFixed(1)}h` : ""} · ${week.items.length} 项${pageOk ? " · 当前页一致" : ` · 当前页是 ${escapeHtml(weekLabel(page.weekEnd))}，先在 TIM 切到这一周`}</div></div>`;
+        const descStats = descPlanStats(week);
+        const descNote = descStats.rows ? ` · 将改 ${descStats.rows} 行描述` : "";
+        const head = `<div class="summary"><div class="summary-title">本周目标工时 ${week.plus > 0.049 ? `+${week.plus.toFixed(1)}h` : "0h"}${week.minus < -0.049 ? ` / ${week.minus.toFixed(1)}h` : ""} · ${week.items.length} 项${descNote}${pageOk ? " · 当前页一致" : ` · 当前页是 ${escapeHtml(weekLabel(page.weekEnd))}，先在 TIM 切到这一周`}</div></div>`;
         const items = week.items.slice(0, 60).map((item, index) => targetItemHtml(week, item, index)).join("");
         const more = week.items.length > 60 ? `<div class="empty">还有 ${week.items.length - 60} 项未显示</div>` : "";
         preview.innerHTML = `${head}<div class="table-scroll"><div class="target-list">${items}${more}</div></div>`;
@@ -3401,7 +3925,7 @@ void((() => {
           delete item.override;
           pendingApplySignature = "";
           renderTargetPreview();
-          setStatus("已还原这一项的字段，应用时按原始数据。", "");
+          setStatus("已改回原来的项目/活动，应用时按原样处理。", "");
         }
       });
       preview.addEventListener("change", (event) => {
@@ -3417,7 +3941,7 @@ void((() => {
         renderTargetPreview();
         const desired = targetDesired(item);
         const changed = Boolean(item.override && Object.keys(item.override).length);
-        if (changed) setStatus(`已改字段：应用时写到 ${desired.engCode} · ${desired.activity}；页面上找得到旧行就先扣掉原工时，再写到新字段。`, "");
+        if (changed) setStatus(`已换成：应用时写到 ${desired.engCode} · ${desired.activity}；页面上找得到旧行就先扣掉原工时，再写到新的项目/活动。`, "");
         else setStatus("字段已与原始数据一致。", "");
       });
 
@@ -3749,7 +4273,7 @@ void((() => {
         const deletedRows = [...rowDeletes].filter((row) => table.includes(row));
         if (!editedRows.length && !deletedRows.length) return { changed: 0, deleted: 0, rows: 0 };
         rememberWeekSnapshot(table);
-        state.backup = table.map((row) => ({ ...row }));
+        pushUndoSnapshot(table);
         let changed = 0;
         editedRows.forEach(([row, patch]) => {
           ["timeType", "type", "engCode", "activity", "description"].forEach((field) => {
@@ -3908,7 +4432,11 @@ void((() => {
       const historyBox = document.createElement("div");
       historyBox.className = "eng-batch history-box";
       historyBox.innerHTML = `
-        <div class="eng-batch-head"><strong>改历史周</strong><span>逐周：去这一周 → 应用 → 在 TIM 保存 → 自动核对 → 下一周</span></div>
+        <div class="eng-batch-head"><strong>批量修改工时</strong><span>改描述规则 + 历史周排队：一键逐周填入，你在 TIM 保存后自动去下一周</span></div>
+        <div class="autorun-bar">
+          <button class="wizard-primary" type="button" data-autorun="start">一键开始处理</button>
+        </div>
+        <div class="autorun-note" data-role="autorunNote">一键逐周跳转并自动填入修改；你在 TIM 点「保存」后会自动去下一周。只改页面，不保存、不提交。</div>
         <div class="queue" data-role="queue"></div>
         <div class="history-pick">
           <select data-role="weekPick" aria-label="选择历史周"><option value="">周列表读取中…</option></select>
@@ -3918,7 +4446,7 @@ void((() => {
           <button class="secondary-btn" type="button" data-action="histHome">回到本周</button>
         </div>
         <div class="history-week" data-role="historyWeek">当前页：读取中…</div>
-        <div class="history-tip">预检只读 TIM，不会改任何东西；应用只改浏览器里的表格，从不保存、不提交。已处理（Processed）的周如果 TIM 不允许保存，需要先在 TIM 撤销/重开这一周再改。</div>
+        <div class="history-tip">核对只读 TIM，不会改任何东西；应用只改浏览器里的表格，从不保存、不提交。已处理（Processed）的周如果 TIM 不允许保存，需要先在 TIM 撤销/重开这一周再改。</div>
         <div class="eng-batch-status" data-role="historyState"></div>`;
       engBatchBox.after(historyBox);
       const historyWeekEl = historyBox.querySelector('[data-role="historyWeek"]');
@@ -3971,6 +4499,10 @@ void((() => {
       const queueEl = historyBox.querySelector('[data-role="queue"]');
       const QUEUE_KEY = "bomCopilot.v1.1.queue";
       const DAY_SHORT = { saturday: "Sat", sunday: "Sun", monday: "Mon", tuesday: "Tue", wednesday: "Wed", thursday: "Thu", friday: "Fri" };
+      const clipText = (text, max = 24) => {
+        const raw = String(text == null ? "" : text);
+        return raw.length > max ? `${raw.slice(0, max)}…` : raw;
+      };
       let queueState = { sig: "", states: {}, pre: {}, focus: "" };
       let queueHtmlSig = "";
       let queueBusy = false;
@@ -3978,8 +4510,15 @@ void((() => {
       let verifyWeekEnd = "";
       let verifyEndsAt = 0;
       let verifyBusy = false;
+      const AUTORUN_KEY = "bomCopilot.v1.1.autorun";
+      let autorun = { sig: "", active: false, focus: "" };
+      let autorunBusy = false;
+      let autorunJumpAt = 0;
+      let autorunRetry = { at: 0, n: 0 };
+      let autorunTimer = null;
       function planWeekSig(week) {
-        return `${week.weekEnd}:${week.total}:${week.items.length}`;
+        const desc = week.items.map((item) => `${item.descriptionFrom || ""}\u0001${item.description || ""}`).join("\u0002");
+        return `${week.weekEnd}:${week.total}:${week.items.length}:${desc.length}:${desc}`;
       }
       function planQueueSig() {
         return currentPlan && currentPlan.mode === "target" ? currentPlan.weeks.map(planWeekSig).join(",") : "";
@@ -4026,6 +4565,251 @@ void((() => {
           if (queueState.states[weeks[i].weekEnd] !== "saved") return weeks[i].weekEnd;
         }
         return "";
+      }
+      function loadAutorun() {
+        try {
+          const raw = JSON.parse(sessionStorage.getItem(AUTORUN_KEY) || "null");
+          if (raw && raw.active) autorun = { sig: String(raw.sig || ""), active: true, focus: String(raw.focus || "") };
+        } catch {}
+      }
+      function saveAutorun() {
+        try {
+          if (autorun.active) sessionStorage.setItem(AUTORUN_KEY, JSON.stringify(autorun));
+          else sessionStorage.removeItem(AUTORUN_KEY);
+        } catch {}
+      }
+      function setTwoCol(on) {
+        const next = Boolean(on) || autorun.active;
+        const was = root.classList.contains("two-col");
+        root.classList.toggle("two-col", next);
+        if (next && historyBox.parentElement !== colB) colB.insertBefore(historyBox, colB.firstChild);
+        else if (!next && historyBox.parentElement !== colA) colA.insertBefore(historyBox, weekBar);
+        if (next && !was) {
+          const rect = clampPanelRect(currentPanelRect());
+          const target = Math.min(Math.max(rect.width, 900), window.innerWidth - 16);
+          if (target > rect.width + 30) {
+            applyPanelRect({
+              left: Math.max(8, Math.min(rect.left, window.innerWidth - target - 8)),
+              top: rect.top,
+              width: target,
+              height: rect.height,
+            });
+            storePanelRect();
+          }
+        }
+      }
+      function renderAutorun() {
+        const btn = historyBox.querySelector("[data-autorun]");
+        if (btn) {
+          const active = autorun.active;
+          btn.textContent = active ? "停止自动处理" : "一键开始处理";
+          btn.dataset.autorun = active ? "stop" : "start";
+          btn.classList.toggle("stopping", active);
+        }
+        const note = historyBox.querySelector('[data-role="autorunNote"]');
+        if (note) {
+          if (autorun.active && currentPlan && currentPlan.weeks) {
+            const total = currentPlan.weeks.length;
+            const done = currentPlan.weeks.filter((week) => queueState.states[week.weekEnd] === "saved").length;
+            note.textContent = `自动处理中：${done}/${total} 周已保存 · 当前 ${weekLabel(autorun.focus)} · 在 TIM 保存后自动继续`;
+            note.className = "autorun-note active";
+          } else {
+            note.textContent = "一键逐周跳转并自动填入修改；你在 TIM 点「保存」后会自动去下一周。只改页面，不保存、不提交。";
+            note.className = "autorun-note";
+          }
+        }
+        setTwoCol(historyBox.classList.contains("open"));
+      }
+      function flashFocusWeek(weekEnd) {
+        try {
+          const week = currentPlan && currentPlan.weeks.find((item) => item.weekEnd === weekEnd);
+          const vm = findTimesheetVm();
+          if (!week || !vm) return;
+          const keys = new Set(week.items.map((item) => `${String(item.engCode || "").trim()}|${String(item.activity || "").trim()}`));
+          const rows = (vm.$data.tableData || []).filter((row) => row && keys.has(`${String(row.engCode || "").trim()}|${String(row.activity || "").trim()}`));
+          flashTimRows(rows);
+        } catch {}
+      }
+      function stopAutorun(message, kind = "") {
+        autorun.active = false;
+        autorun.sig = "";
+        autorun.focus = "";
+        saveAutorun();
+        stopWeekVerify();
+        renderQueue();
+        renderAutorun();
+        setHistoryState(message || "自动处理已停止。", kind);
+        setStatus(message || "自动处理已停止。", kind);
+      }
+      function finishAutorun() {
+        const total = currentPlan ? currentPlan.weeks.length : 0;
+        autorun.active = false;
+        autorun.sig = "";
+        autorun.focus = "";
+        saveAutorun();
+        stopWeekVerify();
+        renderQueue();
+        renderAutorun();
+        setHistoryState(`自动处理完成：${total} 周都已在 TIM 生效 ✓。请在 TIM 里确认总工时并提交。`, "ok");
+        setStatus(`批量修改完成：${total} 周都已保存 ✓`, "ok");
+        showPageToast(`全部 ${total} 周都已保存 ✓ 请在 TIM 里确认并提交`);
+      }
+      function autoAdvance(fromWeek) {
+        if (!autorun.active) return;
+        if (fromWeek && autorun.focus !== fromWeek) return;
+        const next = nextTodoWeek(fromWeek);
+        if (!next) {
+          finishAutorun();
+          return;
+        }
+        autorun.focus = next;
+        autorunJumpAt = Date.now();
+        autorunRetry = { at: Date.now(), n: 0 };
+        if (queueState.sig) queueState.focus = next;
+        saveQueueState();
+        saveAutorun();
+        renderQueue();
+        renderAutorun();
+        const hit = historyWeeks().find((week) => week.weekEnd === next);
+        if (!hit) {
+          stopAutorun(`TIM 周列表里没有 ${weekLabel(next)}，自动处理已停止。`, "warn");
+          return;
+        }
+        setHistoryState(`${weekLabel(fromWeek)} 已保存 ✓，自动前往 ${weekLabel(next)}…`, "ok");
+        setStatus(`${weekLabel(fromWeek)} 已保存 ✓ 正在打开 ${weekLabel(next)}…`, "ok");
+        showPageToast(`${weekLabel(fromWeek)} 已保存 ✓ 正在打开 ${weekLabel(next)}`);
+        setTimeout(() => jumpToWeek(hit.id), 800);
+      }
+      function autorunStep() {
+        if (!autorun.active || autorunBusy) return;
+        if (!currentPlan || currentPlan.mode !== "target" || !currentPlan.weeks || !currentPlan.weeks.length) return;
+        if (!ensureQueueState()) return;
+        const sig = planQueueSig();
+        if (autorun.sig && sig && autorun.sig !== sig) {
+          stopAutorun("宽表数据或描述规则变了，自动处理已停止。重新点「一键开始处理」即可继续。", "warn");
+          return;
+        }
+        if (sig) autorun.sig = sig;
+        if (!hasTimesheetVm()) return;
+        let focus = autorun.focus;
+        if (!currentPlan.weeks.some((week) => week.weekEnd === focus)) focus = currentFocusWeek();
+        autorun.focus = focus;
+        queueState.focus = focus;
+        saveAutorun();
+        const page = pageWeekInfo();
+        const state = queueState.states[focus] || "pending";
+        if (state === "saved") {
+          autoAdvance(focus);
+          return;
+        }
+        if (page.weekEnd !== focus) {
+          const hit = historyWeeks().find((week) => week.weekEnd === focus);
+          if (!hit) {
+            if (!autorunJumpAt) autorunJumpAt = Date.now();
+            if (Date.now() - autorunJumpAt < 20000) {
+              setHistoryState(`自动处理：TIM 周列表还没读出来，稍后继续 ${weekLabel(focus)}…`, "");
+              return;
+            }
+            stopAutorun(`TIM 周列表里没有 ${weekLabel(focus)}，自动处理已停止。`, "warn");
+            return;
+          }
+          if (Date.now() - autorunJumpAt > 5000) {
+            autorunJumpAt = Date.now();
+            autorunRetry = { at: Date.now(), n: 0 };
+            saveAutorun();
+            setHistoryState(`自动处理：正在前往 ${weekLabel(focus)}…`, "");
+            setStatus(`自动处理：正在打开 ${weekLabel(focus)}…`, "");
+            jumpToWeek(hit.id);
+          }
+          return;
+        }
+        if (state === "applied") {
+          startWeekVerify(focus);
+          setHistoryState(`${weekLabel(focus)} 已填入，等你在 TIM 点「保存」；检测到保存后自动去下一周。`, "");
+          return;
+        }
+        autoApplyFocus();
+      }
+      async function autoApplyFocus() {
+        if (autorunBusy || !autorun.active) return;
+        const focus = autorun.focus;
+        autorunBusy = true;
+        try {
+          setHistoryState(`自动处理：正在把 ${weekLabel(focus)} 的修改自动填入页面…`, "");
+          setStatus(`自动处理：正在填入 ${weekLabel(focus)}…`, "");
+          await run("fill");
+          if (pendingApplySignature) {
+            setStatus(`自动处理：${weekLabel(focus)} 变动较大，自动确认后填入…`, "");
+            await run("fill");
+          }
+          await sleep(600);
+          const state = queueState.states[focus];
+          if (state === "applied") {
+            autorunRetry = { at: 0, n: 0 };
+            flashFocusWeek(focus);
+            showPageToast(`${weekLabel(focus)} 已自动填入，请在 TIM 里点「保存」`);
+            setHistoryState(`${weekLabel(focus)} 已填入。请在 TIM 点「保存」，我会自动检测并继续下一周。`, "");
+            startWeekVerify(focus);
+            return;
+          }
+          if (state === "saved") {
+            autoAdvance(focus);
+            return;
+          }
+          if (Date.now() - autorunRetry.at < 45000 && autorunRetry.n < 6) {
+            autorunRetry.n += 1;
+            setHistoryState(`自动处理：TIM 页面还在加载 ${weekLabel(focus)}，稍后自动重试…`, "");
+            setStatus(`自动处理：TIM 表格还没加载完，${weekLabel(focus)} 稍后自动重试…`, "");
+            return;
+          }
+          const ok = await verifyWeek(focus, {});
+          if (!ok) {
+            stopAutorun(`自动填入没有生效（${weekLabel(focus)}）。请查看面板提示，处理好后重新点「一键开始处理」。`, "warn");
+            return;
+          }
+          autoAdvance(focus);
+        } finally {
+          autorunBusy = false;
+        }
+      }
+      function startAutorun() {
+        const st = String(textarea.value || "").trim();
+        if (!currentPlan && st) updatePlanFromText(st);
+        if (!currentPlan || currentPlan.mode !== "target" || !currentPlan.weeks || !currentPlan.weeks.length) {
+          setHistoryState("先粘贴修订宽表（至少含 EngCode、TransactionDate、ChargeHours），再点「一键开始处理」。", "warn");
+          return;
+        }
+        if (!hasTimesheetVm()) {
+          setHistoryState("TIM 表格还没加载完，等页面里出现工时表后再试。", "warn");
+          return;
+        }
+        if (!ensureQueueState()) return;
+        autorun.active = true;
+        autorunRetry = { at: Date.now(), n: 0 };
+        autorun.sig = planQueueSig();
+        autorun.focus = currentFocusWeek();
+        queueState.focus = autorun.focus;
+        saveQueueState();
+        saveAutorun();
+        historyBox.classList.add("open");
+        ensureHistoryTimer();
+        ensureAutorunTimer();
+        refreshHistoryWeek();
+        renderAutorun();
+        setHistoryState(`自动处理开始：共 ${currentPlan.weeks.length} 周，先处理 ${weekLabel(autorun.focus)}。`, "");
+        autorunStep();
+      }
+      function ensureAutorunTimer() {
+        if (autorunTimer) return;
+        autorunTimer = setInterval(() => {
+          if (!autorun.active) {
+            clearInterval(autorunTimer);
+            autorunTimer = null;
+            return;
+          }
+          if (historyBox.classList.contains("open")) refreshHistoryWeek();
+          autorunStep();
+        }, 2500);
       }
       function stopWeekVerify() {
         if (verifyTimer) {
@@ -4075,24 +4859,29 @@ void((() => {
           const rows = await fetchWeekRows(hit.id);
           const diff = await previewOrApplyPlan(currentPlan, week, { preflight: true, table: rows });
           const changeCount = Array.isArray(diff.changes) ? diff.changes.length : 0;
+          const descCount = Array.isArray(diff.descChanges) ? diff.descChanges.length : 0;
+          const conflictCount = Array.isArray(diff.descConflicts) ? diff.descConflicts.length : 0;
           const addedCount = Array.isArray(diff.newEntries) ? diff.newEntries.length : 0;
           const missCount = Array.isArray(diff.misses) ? diff.misses.length : 0;
           const ambiguousCount = Array.isArray(diff.ambiguous) ? diff.ambiguous.length : 0;
           const shortCount = Array.isArray(diff.shortfalls) ? diff.shortfalls.length : 0;
-          const consistent = !changeCount && !addedCount && !missCount && !ambiguousCount && !shortCount && !diff.clearRows;
+          const consistent = !changeCount && !descCount && !addedCount && !missCount && !ambiguousCount && !shortCount && !conflictCount && !diff.clearRows;
           if (consistent) {
             queueState.states[weekEnd] = "saved";
             saveQueueState();
             stopWeekVerify();
             renderQueue();
             setHistoryState(`${weekLabel(weekEnd)} 已在 TIM 生效 ✓`, "ok");
+            if (autorun.active && autorun.focus === weekEnd) autoAdvance(weekEnd);
             return true;
           }
           if (options.manual) {
             const parts = [];
             if (changeCount) parts.push(`${changeCount} 处还没生效`);
+            if (descCount) parts.push(`${descCount} 行描述还没生效`);
             if (addedCount) parts.push(`${addedCount} 行还没新增`);
             if (missCount) parts.push(`${missCount} 项找不到旧行`);
+            if (conflictCount) parts.push(`${conflictCount} 项描述有多个候选`);
             if (diff.clearRows) parts.push(`${diff.clearRows} 行还没清除`);
             setHistoryState(`TIM 里还没生效：${parts.join("、") || "仍有差异"}。在 TIM 点「保存」后再核对。`, "warn");
           }
@@ -4134,9 +4923,10 @@ void((() => {
           : "点上面的按钮跳到这一周，粘贴的修订宽表会保留，然后点「应用这一周」。";
       }
       function renderQueue() {
+        renderAutorun();
         if (!ensureQueueState()) {
           if (queueHtmlSig !== "empty") {
-            queueEl.innerHTML = '<div class="queue-empty">粘贴修订宽表后，这里会按周列出预检结果，并带你逐周应用、保存、核对。</div>';
+            queueEl.innerHTML = '<div class="queue-empty">粘贴修订宽表后，这里会按周列出核对结果，并带你逐周应用、保存、核对。</div>';
             queueHtmlSig = "empty";
           }
           return;
@@ -4152,7 +4942,7 @@ void((() => {
         const focusPre = queueState.pre[focusWeek.weekEnd];
         const focusState = queueState.states[focusWeek.weekEnd] || "pending";
         const isPage = page.weekEnd === focusWeek.weekEnd;
-        const preText = focusPre ? focusPre.text : "预检中…";
+        const preText = focusPre ? focusPre.text : "核对中…";
         const preKind = focusPre ? focusPre.kind : "none";
         const chips = [
           focusHit && focusHit.processed ? '<span class="wizard-chip processed">Processed</span>' : "",
@@ -4160,6 +4950,11 @@ void((() => {
         ].join("");
         const detail = focusPre && Array.isArray(focusPre.detail) ? focusPre.detail : [];
         const detailLines = detail.map((item) => {
+          if (item.kind === "desc") {
+            const from = item.from == null || item.from === "" ? "空" : clipText(item.from);
+            const to = item.to == null || item.to === "" ? "空" : clipText(item.to);
+            return `<div class="wizard-line"><code>${escapeHtml(item.eng || "")}</code><span>${escapeHtml(item.act || "")}</span><b title="${escapeHtml(String(item.from == null ? "" : item.from) + " → " + String(item.to == null ? "" : item.to))}">描述 ${escapeHtml(from)} → ${escapeHtml(to)}</b></div>`;
+          }
           const day = DAY_SHORT[item.day] || item.day;
           const from = Number(item.from || 0).toFixed(1);
           const to = Number(item.to || 0).toFixed(1);
@@ -4167,6 +4962,7 @@ void((() => {
         });
         const restCount = focusPre && focusPre.changeCount > detail.length ? focusPre.changeCount - detail.length : 0;
         if (restCount) detailLines.push(`<div class="wizard-line extra">…还有 ${restCount} 处修改</div>`);
+        if (focusPre && focusPre.conflicts) detailLines.push(`<div class="wizard-line extra">${focusPre.conflicts} 项描述有多个候选（应用时跳过）</div>`);
         if (focusPre && focusPre.added) detailLines.push(`<div class="wizard-line extra">新增 ${focusPre.added} 行 · +${Number(focusPre.addedHours || 0).toFixed(1)}h</div>`);
         if (focusPre && focusPre.cleared) detailLines.push(`<div class="wizard-line extra">清 ${focusPre.cleared} 行（扣到 0）</div>`);
         const diffHtml = detailLines.length ? `<div class="wizard-diff">${detailLines.join("")}</div>` : "";
@@ -4178,7 +4974,7 @@ void((() => {
             ? `<button class="wizard-primary" type="button" data-action="queueNext" data-weekend="${escapeHtml(focusWeek.weekEnd)}">下一周：${escapeHtml(weekLabel(next))}</button>`
             : `<button class="wizard-primary" type="button" disabled>${total} 周全部生效 ✓</button>`;
         } else if (!focusPre) {
-          primary = '<button class="wizard-primary" type="button" disabled>预检中…</button>';
+          primary = '<button class="wizard-primary" type="button" disabled>核对中…</button>';
         } else if (focusState === "applied") {
           primary = isPage
             ? `<button class="wizard-primary" type="button" data-action="queueVerify" data-weekend="${escapeHtml(focusWeek.weekEnd)}">立即核对是否已保存</button>`
@@ -4199,7 +4995,7 @@ void((() => {
           const focusClass = week.weekEnd === focusWeek.weekEnd ? " focus" : "";
           return `<button class="wizard-item ${state}${focusClass}" type="button" data-action="queueFocus" data-weekend="${escapeHtml(week.weekEnd)}">
             <span class="wizard-dot">${dot}</span>
-            <span class="wizard-item-main"><b>${escapeHtml(weekLabel(week.weekEnd))}${proc}</b><small>${escapeHtml(pre ? pre.text : "预检中…")}</small></span>
+            <span class="wizard-item-main"><b>${escapeHtml(weekLabel(week.weekEnd))}${proc}</b><small>${escapeHtml(pre ? pre.text : "核对中…")}</small></span>
             <span class="wizard-item-state">${stateText}</span>
           </button>`;
         }).join("");
@@ -4246,7 +5042,7 @@ void((() => {
         try {
           for (let index = 0; index < todo.length; index += 1) {
             const week = todo[index];
-            setHistoryState(`正在预检 ${index + 1}/${todo.length}：${weekLabel(week.weekEnd)}…`, "");
+            setHistoryState(`正在核对 ${index + 1}/${todo.length}：${weekLabel(week.weekEnd)}…`, "");
             const hit = weeks.find((w) => w.weekEnd === week.weekEnd);
             const sig = planWeekSig(week);
             if (!hit) {
@@ -4256,23 +5052,33 @@ void((() => {
                 const rows = await fetchWeekRows(hit.id);
                 const diff = await previewOrApplyPlan(currentPlan, week, { preflight: true, table: rows });
                 const changes = Array.isArray(diff.changes) ? diff.changes : [];
+                const descList = Array.isArray(diff.descChanges) ? diff.descChanges : [];
+                const conflictCount = Array.isArray(diff.descConflicts) ? diff.descConflicts.length : 0;
                 const addedList = Array.isArray(diff.newEntries) ? diff.newEntries : [];
                 const missCount = Array.isArray(diff.misses) ? diff.misses.length : 0;
                 const ambiguousCount = Array.isArray(diff.ambiguous) ? diff.ambiguous.length : 0;
                 const parts = [];
-                if (changes.length) parts.push(`改 ${changes.length} 处`);
+                if (changes.length) parts.push(`改 ${changes.length} 处工时`);
+                if (descList.length) parts.push(`改 ${descList.length} 行描述`);
                 if (addedList.length) parts.push(`新增 ${addedList.length} 行`);
                 if (diff.clearRows) parts.push(`清 ${diff.clearRows} 行`);
                 if (!parts.length) parts.push("与 TIM 一致");
                 if (missCount) parts.push(`${missCount} 项找不到旧行`);
-                if (ambiguousCount) parts.push(`${ambiguousCount} 项匹配到多行`);
-                const kind = missCount || ambiguousCount ? "warn" : changes.length || addedList.length || diff.clearRows ? "diff" : "ok";
+                if (ambiguousCount) parts.push(`${ambiguousCount} 项找到多行`);
+                if (conflictCount) parts.push(`${conflictCount} 项描述有多个候选`);
+                const kind = missCount || ambiguousCount || conflictCount ? "warn" : changes.length || descList.length || addedList.length || diff.clearRows ? "diff" : "ok";
+                const detail = [
+                  ...descList.slice(0, 4).map((change) => ({ kind: "desc", eng: change.engCode, act: change.activity, from: change.from, to: change.to })),
+                  ...changes.map((change) => ({ eng: change.engCode, act: change.activity, day: change.day, from: change.from, to: change.to })),
+                ].slice(0, 8);
                 queueState.pre[week.weekEnd] = {
                   sig,
                   kind,
                   text: parts.join(" · "),
-                  detail: changes.slice(0, 8).map((change) => ({ eng: change.engCode, act: change.activity, day: change.day, from: change.from, to: change.to })),
-                  changeCount: changes.length,
+                  detail,
+                  changeCount: changes.length + descList.length,
+                  desc: descList.length,
+                  conflicts: conflictCount,
                   added: addedList.length,
                   addedHours: round1(addedList.reduce((sum, entry) => sum + totalHours(entry), 0)),
                   cleared: diff.clearRows || 0,
@@ -4282,7 +5088,7 @@ void((() => {
                   if (verifyWeekEnd === week.weekEnd) stopWeekVerify();
                 }
               } catch (err) {
-                queueState.pre[week.weekEnd] = { sig, kind: "warn", text: `预检失败：${(err && err.message) || err}` };
+                queueState.pre[week.weekEnd] = { sig, kind: "warn", text: `核对失败：${(err && err.message) || err}` };
               }
             }
             saveQueueState();
@@ -4292,7 +5098,7 @@ void((() => {
           const diffTotal = all.filter((pre) => pre.kind === "diff").length;
           const okTotal = all.filter((pre) => pre.kind === "ok").length;
           const warnTotal = all.filter((pre) => pre.kind === "warn").length;
-          setHistoryState(`预检完成：${diffTotal} 周需要修改，${okTotal} 周已一致${warnTotal ? `，${warnTotal} 周需注意` : ""}。`, warnTotal ? "warn" : "ok");
+          setHistoryState(`核对完成：${diffTotal} 周需要修改，${okTotal} 周已一致${warnTotal ? `，${warnTotal} 周需注意` : ""}。`, warnTotal ? "warn" : "ok");
         } finally {
           queueBusy = false;
         }
@@ -4317,6 +5123,7 @@ void((() => {
           saveQueueState();
           renderQueue();
           setHistoryState(`${weekLabel(weekEnd)} 已标记保存。`, "ok");
+          if (autorun.active && autorun.focus === weekEnd) autoAdvance(weekEnd);
           return;
         }
         if (action === "queueVerify") {
@@ -4364,6 +5171,12 @@ void((() => {
           setHistoryState(`正在跳到 ${weekLabel(weekEnd)}…`, "");
           jumpToWeek(hit.id);
         }
+      });
+      historyBox.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-autorun]");
+        if (!btn) return;
+        if (btn.dataset.autorun === "stop") stopAutorun("自动处理已停止。点「一键开始处理」可以继续。", "");
+        else startAutorun();
       });
       function setHistoryState(message, kind = "") {
         historyStateEl.className = `eng-batch-status ${kind}`;
@@ -4524,7 +5337,8 @@ void((() => {
       }
       if (action === "undo") {
         const result = undo();
-        setStatus("已撤销", "ok");
+        setStatus(`已撤销到上一步（${result.restored} 行，未保存）`, "ok");
+        refreshDescBar();
         setTimeout(() => descriptionCheck.run(), 80);
         return;
       }
@@ -4561,6 +5375,21 @@ void((() => {
           ensureHistoryTimer();
           setHistoryState("", "");
         }
+        setTwoCol(historyBox.classList.contains("open"));
+        renderAutorun();
+        return;
+      }
+      if (action === "tutorial") {
+        tutorial.hidden = false;
+        tutorial.scrollTop = 0;
+        return;
+      }
+      if (action === "tutorialClose") {
+        tutorial.hidden = true;
+        return;
+      }
+      if (action === "update") {
+        checkUpdate();
         return;
       }
       if (action === "histJump") {
@@ -4673,7 +5502,7 @@ void((() => {
           const onPage = page.weekEnd ? plan.weeks.find((item) => item.weekEnd === page.weekEnd) : null;
           const week = onPage || plan.weeks.find((item) => item.weekEnd === activeWeek) || plan.weeks[0];
           activeWeek = week.weekEnd;
-          const result = await previewOrApplyPlan(plan, week, { confirm: pendingApplySignature }, setStatus);
+          let result = await previewOrApplyPlan(plan, week, { confirm: pendingApplySignature }, setStatus);
           if (result.noop) {
             pendingApplySignature = "";
             setFillState("idle");
@@ -4685,25 +5514,38 @@ void((() => {
             return;
           }
           if (result.needConfirm) {
-            pendingApplySignature = result.signature;
-            setFillState("confirmApply");
-            const parts = [`将修改 ${result.changes.length} 处${result.newEntries.length ? `、新增 ${result.newEntries.length} 行` : ""}（${weekLabel(week.weekEnd)}）`];
-            if (result.ambiguous.length) parts.push(`${result.ambiguous.length} 项匹配到多行，按第一行处理`);
-            if (result.shortfalls.length) parts.push(`${result.shortfalls.length} 处会扣减到 0`);
-            if (result.clearRows) parts.push(`${result.clearRows} 行会扣到 0 并清除（TIM 不接受 0 小时行）`);
-            if (result.misses.length) parts.push(`${result.misses.length} 项找不到行且为负数，将跳过`);
-            setStatus(`${parts.join("；")}。核对无误后再点一次确认。`, "warn");
-            return;
+            const descOnly = result.descChanges.length > 0 && !result.changes.length && !result.newEntries.length && !result.clearRows && !result.descConflicts.length && !result.ambiguous.length && !result.shortfalls.length && !result.misses.length;
+            if (descOnly) {
+              result = await previewOrApplyPlan(plan, week, { confirm: result.signature }, setStatus);
+            } else {
+              pendingApplySignature = result.signature;
+              setFillState("confirmApply");
+              const parts = [`将修改 ${result.changes.length} 处工时${result.descChanges.length ? `、改 ${result.descChanges.length} 行描述` : ""}${result.newEntries.length ? `、新增 ${result.newEntries.length} 行` : ""}（${weekLabel(week.weekEnd)}）`];
+              if (result.ambiguous.length) parts.push(`${result.ambiguous.length} 项找到多行，按第一行处理`);
+              if (result.descConflicts.length) parts.push(`${result.descConflicts.length} 项描述有多个候选，将跳过`);
+              if (result.shortfalls.length) parts.push(`${result.shortfalls.length} 处会扣减到 0`);
+              if (result.clearRows) parts.push(`${result.clearRows} 行会扣到 0 并清除（TIM 不接受 0 小时行）`);
+              if (result.misses.length) parts.push(`${result.misses.length} 项找不到行且为负数，将跳过`);
+              const sample = result.descChanges.slice(0, 2).map((change) => `「${change.from || "空"}→${change.to}」`).join("、");
+              if (sample) parts.push(`描述示例：${sample}${result.descChanges.length > 2 ? " 等" : ""}`);
+              setStatus(`${parts.join("；")}。核对无误后再点一次确认。`, "warn");
+              return;
+            }
           }
           pendingApplySignature = "";
           refreshSummary();
           setTimeout(() => descriptionCheck.run(), 80);
+          const done = [];
+          if (result.changes) done.push(`改 ${result.changes} 处工时`);
+          if (result.descChanged) done.push(result.changes || result.added || result.cleared ? `改 ${result.descChanged} 行描述` : `改 ${result.descChanged} 行描述（工时未动）`);
+          if (result.added) done.push(`新增 ${result.added} 行`);
+          if (result.cleared) done.push(`清除 ${result.cleared} 行`);
           const notes = [];
           if (result.ambiguous) notes.push(`${result.ambiguous} 项按第一行处理`);
+          if (result.descConflicts) notes.push(`${result.descConflicts} 项描述有多个候选，已跳过`);
           if (result.shortfalls) notes.push(`${result.shortfalls} 处扣减到 0`);
-          if (result.cleared) notes.push(`${result.cleared} 行已扣到 0 并清除`);
           if (result.misses) notes.push(`${result.misses} 项未找到`);
-          setStatus(`已修改 ${result.changes} 处${result.added ? `，新增 ${result.added} 行` : ""}${result.cleared ? `，清除 ${result.cleared} 行` : ""}（未保存，请手动保存）${notes.length ? `；${notes.join("；")}` : ""}`, "ok");
+          setStatus(`${done.length ? done.join("，") : "没有修改"}（未保存，请手动保存）${notes.length ? `；${notes.join("；")}` : ""}`, "ok");
           verifyAppliedWeek(result);
           markQueueApplied(week.weekEnd);
           setFillState("success");
@@ -4732,7 +5574,8 @@ void((() => {
     } catch (err) {
       console.error(err);
       if (action === "fill" || action === "rollforward") setFillState("error");
-      setStatus(err.message || String(err), "error");
+      const message = err.message || String(err);
+      setStatus(/Cannot find BOM timesheet Vue model/.test(message) ? "TIM 表格还没加载完，等页面里出现工时表后再试。" : message, "error");
     }
   }
 
@@ -4747,6 +5590,16 @@ void((() => {
     if (dragUpHandler) document.removeEventListener("pointerup", dragUpHandler, true);
     dragMoveHandler = null;
     dragUpHandler = null;
+    if (resizeGrip) resizeGrip.removeEventListener("pointerdown", startResize);
+    if (gripMoveHandler) document.removeEventListener("pointermove", gripMoveHandler, true);
+    if (gripUpHandler) document.removeEventListener("pointerup", gripUpHandler, true);
+    gripMoveHandler = null;
+    gripUpHandler = null;
+    window.removeEventListener("resize", clampOnViewportChange);
+    if (vmWatchTimer) {
+      clearInterval(vmWatchTimer);
+      vmWatchTimer = null;
+    }
     state.focusHandler = null;
     state.visibilityHandler = null;
     state.activityHandler = null;
@@ -4759,7 +5612,19 @@ void((() => {
       clearInterval(historyTimer);
       historyTimer = null;
     }
+    if (autorunTimer) {
+      clearInterval(autorunTimer);
+      autorunTimer = null;
+    }
+    if (updatePollTimer) {
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+    }
     stopWeekVerify();
+    if (descRuleTimer) {
+      clearTimeout(descRuleTimer);
+      descRuleTimer = null;
+    }
     document.removeEventListener("pointerdown", menuOutsideHandler, true);
     window.removeEventListener("timcopilot:notices", noticesHandler);
     uninstallSystemErrorHooks();
@@ -4809,7 +5674,82 @@ void((() => {
     renderRawGrid(textarea.value);
     persistInput(textarea.value);
     scheduleFieldCheck(textarea.value);
-  }); document.body.appendChild(root); renderRawGrid(""); setStatus("", ""); restoreInput(); pasteZone.focus(); startClipboardWatch();
+  }); descModeEl.addEventListener("change", () => {
+    descRule.mode = descModeEl.value === "uniform" ? "uniform" : "replace";
+    descBar.classList.toggle("uniform", descRule.mode === "uniform");
+    storeDescRule();
+    refreshDescBar();
+    scheduleDescPlanRebuild();
+  });
+  [descFromEl, descToEl].forEach((input) => input.addEventListener("input", () => {
+    descRule.from = descFromEl.value;
+    descRule.to = descToEl.value;
+    storeDescRule();
+    refreshDescBar();
+    scheduleDescPlanRebuild();
+  })); const workWrap = document.createElement("div");
+  workWrap.className = "work";
+  const colA = document.createElement("div");
+  colA.className = "col col-a";
+  const colB = document.createElement("div");
+  colB.className = "col col-b";
+  workWrap.appendChild(colA);
+  workWrap.appendChild(colB);
+  root.insertBefore(workWrap, root.querySelector(".bottom"));
+  [root.querySelector(".paste-wrap"), descBar].forEach((node) => { if (node) colA.appendChild(node); });
+  colA.appendChild(historyBox);
+  [weekBar, engBatchBox, fieldCheck].forEach((node) => { if (node) colA.appendChild(node); });
+  colB.appendChild(root.querySelector(".preview-shell"));
+  document.body.appendChild(root); renderRawGrid(""); setStatus("", ""); loadDescRule(); restoreInput(); restorePanelRect(); loadAutorun();
+  try {
+    const pendingResult = JSON.parse(localStorage.getItem("bomCopilot.updateResult") || "null");
+    if (pendingResult && Number(pendingResult.at) && Date.now() - Number(pendingResult.at) < 120000) {
+      localStorage.removeItem("bomCopilot.updateResult");
+      applyUpdateResult(pendingResult);
+    }
+  } catch {}
+  if (autorun.active) {
+    historyBox.classList.add("open");
+    ensureHistoryTimer();
+    ensureAutorunTimer();
+    setTwoCol(true);
+    renderAutorun();
+    autorunRetry = { at: Date.now(), n: 0 };
+    setTimeout(autorunStep, 1500);
+  }
+  pasteZone.focus(); startClipboardWatch();
+  const resizeGrip = root.querySelector(".resize-grip");
+  if (resizeGrip) resizeGrip.addEventListener("pointerdown", startResize);
+  window.addEventListener("resize", clampOnViewportChange);
+  let vmWatchTimer = null;
+  let vmWatchTicks = 0;
+  const vmWatchTick = () => {
+    vmWatchTicks += 1;
+    if (vmWatchTicks > 240) {
+      clearInterval(vmWatchTimer);
+      vmWatchTimer = null;
+      return;
+    }
+    if (!hasTimesheetVm()) return;
+    clearInterval(vmWatchTimer);
+    vmWatchTimer = null;
+    try {
+      if (String(textarea.value || "").trim()) updatePlanFromText(textarea.value);
+      refreshDescBar();
+      scheduleFieldCheck(textarea.value);
+      if (!String(status.textContent || "").trim() || status.textContent === "正在读取本周表格…") {
+        setStatus("已读到本周表格，可以粘贴 Excel 数据。", "");
+      }
+      if (autorun.active) autorunStep();
+    } catch {}
+  };
+  if (hasTimesheetVm()) {
+    if (!String(status.textContent || "").trim()) setStatus("已读到本周表格，可以粘贴 Excel 数据。", "");
+    if (autorun.active) setTimeout(autorunStep, 600);
+  } else {
+    setStatus("正在读取本周表格…", "");
+    vmWatchTimer = setInterval(vmWatchTick, 500);
+  }
   return {
     root,
     simulateSystemError,
@@ -4865,5 +5805,16 @@ window.__bomSmartFill = {
   parseEngCodeList,
   simulateSystemError: (text) => window.__bomSmartFillPanel?.simulateSystemError?.(text),
   destroy,
-}; window.__bomSmartFillPanel = createPanel(); console.log("[BOM-SMART-FILL] ready. Panel opened.");
+}; function bootPanel() {
+  if (window.__bomSmartFillPanel) return;
+  if (!/\/timesheet\//.test(location.pathname)) return;
+  try {
+    window.__bomSmartFillPanel = createPanel();
+    console.log("[BOM-SMART-FILL] ready. Panel opened.");
+  } catch (err) {
+    console.error("[BOM-SMART-FILL] panel boot failed:", err);
+  }
+}
+if (document.body) bootPanel();
+else document.addEventListener("DOMContentLoaded", bootPanel, { once: true });
 })())

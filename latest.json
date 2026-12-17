@@ -1,6 +1,6 @@
 {
-    "version":  "1.4.0",
-    "tag":  "v1.4.0",
+    "version":  "1.4.1",
+    "tag":  "v1.4.1",
     "force":  false,
     "channel":  "prod",
     "notices":  [
